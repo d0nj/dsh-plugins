@@ -74,6 +74,30 @@ function contrast(a: string, b: string): number {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
+const RUNTIME_RADIUS = /^calc\(([\d.]+)px \+ \(var\(--d0nj-radius-md, ([\d.]+)px\) - ([\d.]+)px\) \* ([\d.]+)\)$/u
+
+const BUBBLE_TINT = /^color-mix\(in srgb, (#[0-9a-f]{3,8}) (\d+)%, (#[0-9a-f]{3,8})\)$/iu
+
+function runtimeRadius(expression: string, radius: number): number {
+  const parts = RUNTIME_RADIUS.exec(expression)
+  assert.ok(parts !== null, `unexpected radius expression: ${expression}`)
+  return Number(parts[1]) + (radius - Number(parts[3])) * Number(parts[4])
+}
+
+function mix(from: string, into: string, share: number): string {
+  const a = rgb(from)
+  const b = rgb(into)
+  const channel = (x: number, y: number): string =>
+    Math.round((x * share) / 100 + (y * (100 - share)) / 100).toString(16).padStart(2, '0')
+  return '#' + channel(a.r, b.r) + channel(a.g, b.g) + channel(a.b, b.b)
+}
+
+function bubbleFill(expression: string): string {
+  const parts = BUBBLE_TINT.exec(expression)
+  assert.ok(parts !== null, `unexpected bubble expression: ${expression}`)
+  return mix(parts[1] ?? '', parts[3] ?? '', Number(parts[2]))
+}
+
 /** A minimal document for resolve tests. */
 function document(overrides: Partial<CustomizationDocument> = {}): CustomizationDocument {
   return {
@@ -212,6 +236,24 @@ describe('geometryTokens', () => {
     assert.equal(spacious['--d0nj-space-4']?.light, '20px')
   })
 
+  it('leaves the stock runtime radius untouched at the default geometry', () => {
+    const tokens = geometryTokens({ radius: 8, density: 'comfortable' })
+    assert.equal(runtimeRadius(tokens['--dsw-radius-xl']?.light ?? '', 8), 20)
+    assert.equal(tokens['--dsw-radius-xl']?.dark, tokens['--dsw-radius-xl']?.light)
+  })
+
+  it('moves the runtime radius with the radius setting', () => {
+    const rounded = geometryTokens({ radius: 12, density: 'comfortable' })
+    const square = geometryTokens({ radius: 0, density: 'comfortable' })
+    assert.equal(runtimeRadius(rounded['--dsw-radius-xl']?.light ?? '', 12), 25)
+    assert.equal(runtimeRadius(square['--dsw-radius-xl']?.light ?? '', 0), 10)
+  })
+
+  it('leaves the bubble radius independent of density', () => {
+    const compact = geometryTokens({ radius: 8, density: 'compact' })
+    assert.deepEqual(compact['--dsw-radius-xl'], geometryTokens({ radius: 8, density: 'comfortable' })['--dsw-radius-xl'])
+  })
+
   it('clamps a radius outside the allowed range', () => {
     assert.equal(geometryTokens({ radius: -10, density: 'comfortable' })['--d0nj-radius-md']?.light, '0px')
     assert.equal(geometryTokens({ radius: 999, density: 'comfortable' })['--d0nj-radius-md']?.light, '24px')
@@ -257,9 +299,53 @@ describe('resolveCustomization', () => {
     })
   })
 
+  it('tints the user bubble with the preset brand over its surface', () => {
+    const resolved = resolveCustomization(document({ basePreset: 'dracula' }))
+    assert.deepEqual(
+      resolved.tokens['--dsw-specific-bubble'],
+      {
+        light: 'color-mix(in srgb, #644ac9 30%, #ffffff)',
+        dark: 'color-mix(in srgb, #bd93f9 30%, #21222c)',
+      },
+    )
+    assert.deepEqual(
+      resolved.tokens['--dsw-radius-xl'],
+      geometryTokens({ radius: 8, density: 'comfortable' })['--dsw-radius-xl'],
+    )
+  })
+
+  it('keeps the user bubble a surface of its own in every preset', () => {
+    for (const preset of PRESETS) {
+      const resolved = resolveCustomization(document({ basePreset: preset.id }))
+      const bubble = resolved.tokens['--dsw-specific-bubble']
+      const base = resolved.tokens['--dsw-alias-bg-base']
+      const label = resolved.tokens['--dsw-alias-label-primary']
+      assert.ok(bubble !== undefined && base !== undefined && label !== undefined, preset.id)
+      for (const mode of ['light', 'dark'] as const) {
+        const fill = bubbleFill(bubble[mode])
+        const separation = contrast(fill, base[mode])
+        assert.ok(separation >= 1.2, `${preset.id} ${mode} bubble on the page is ${separation.toFixed(3)}`)
+        const legibility = contrast(fill, label[mode])
+        assert.ok(legibility >= 3, `${preset.id} ${mode} bubble label is ${legibility.toFixed(3)}`)
+      }
+    }
+  })
+
+  it('moves the user bubble with a surface override', () => {
+    const resolved = resolveCustomization(document({
+      basePreset: 'dracula',
+      tokens: { '--dsw-alias-bg-layer-1': { light: '#101010', dark: '#202020' } },
+    }))
+    assert.deepEqual(resolved.tokens['--dsw-specific-bubble'], {
+      light: 'color-mix(in srgb, #644ac9 30%, #101010)',
+      dark: 'color-mix(in srgb, #bd93f9 30%, #202020)',
+    })
+  })
+
   it('adds no runtime aliases when no preset is selected', () => {
     const resolved = resolveCustomization(document({ basePreset: 'none' }))
     assert.equal(resolved.tokens['--dsw-specific-input-major'], undefined)
+    assert.equal(resolved.tokens['--dsw-specific-bubble'], undefined)
     assert.equal(resolved.tokens['--dsw-alias-button-info-fill'], undefined)
   })
 

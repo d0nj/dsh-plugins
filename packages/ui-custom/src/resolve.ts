@@ -144,6 +144,7 @@ export function geometryTokens(geometry: Geometry): Record<string, TokenModes> {
     '--d0nj-radius-sm': value(`${String(Math.round(radius * 0.5))}px`),
     '--d0nj-radius-md': value(`${String(radius)}px`),
     '--d0nj-radius-lg': value(`${String(Math.round(radius * 1.5))}px`),
+    '--dsw-radius-xl': value('calc(20px + (var(--d0nj-radius-md, 8px) - 8px) * 1.25)'),
     '--d0nj-space-1': value(`${String(Math.round(4 * scale))}px`),
     '--d0nj-space-2': value(`${String(Math.round(8 * scale))}px`),
     '--d0nj-space-3': value(`${String(Math.round(12 * scale))}px`),
@@ -282,6 +283,15 @@ export function resolveCustomization(document: CustomizationDocument): ResolvedC
     tokens['--dsw-alias-button-info-hover'] = {
       light: `color-mix(in srgb, ${accent.light} 85%, black)`,
       dark: `color-mix(in srgb, ${accent.dark} 85%, white)`,
+    }
+  }
+
+  const surface = tokens['--dsw-alias-bg-layer-1']
+  const brand = tokens['--dsw-alias-brand-primary']
+  if (surface !== undefined && brand !== undefined) {
+    tokens['--dsw-specific-bubble'] = {
+      light: `color-mix(in srgb, ${brand.light} 30%, ${surface.light})`,
+      dark: `color-mix(in srgb, ${brand.dark} 30%, ${surface.dark})`,
     }
   }
 
