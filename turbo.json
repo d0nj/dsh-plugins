@@ -16,6 +16,7 @@
         "$TURBO_ROOT$/crates/**"
       ],
       "env": ["DSH_NATIVE_WASM"],
+      "passThroughEnv": ["RUSTUP_HOME"],
       "outputs": ["native/**"]
     },
     "typecheck": {
@@ -25,6 +26,7 @@
     "test": {
       "dependsOn": ["build"],
       "env": ["DSH_NATIVE_WASM"],
+      "passThroughEnv": ["RUSTUP_HOME"],
       "outputs": []
     },
     "check": {
