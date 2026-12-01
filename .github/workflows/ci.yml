@@ -3,6 +3,11 @@ name: CI
 # Verifies every push and pull request: build, typecheck, test, and a syntax
 # check over the emitted entry points. The publish workflow repeats the tests
 # before uploading, so this one is the fast feedback loop, not the release gate.
+#
+# `@d0nj/dsh-native-tools` carries a N-API addon, so this job also installs a Rust
+# toolchain, restores a cargo cache, and builds the addon before the pack check:
+# a tarball without its `.node` installs and then silently degrades to the
+# shipped tools.
 
 on:
   push:
@@ -20,7 +25,7 @@ permissions:
 jobs:
   verify:
     name: Build and test
-    runs-on: instabox-medium
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -36,6 +41,19 @@ jobs:
           node-version: 22.14.0
           cache: pnpm
 
+      - name: Use Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Use CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq cmake
+          fi
+          cmake --version | head -1
+
       - name: Install
         run: pnpm install --frozen-lockfile
 
@@ -48,11 +66,25 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-
 
+      - name: Restore the Rust cache
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
       - name: Build, typecheck, test, check
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-        run: pnpm exec turbo run build typecheck test check
+          DSH_NATIVE_WASM: "1"
+        run: pnpm exec turbo run build:native build typecheck test check
 
       - name: Verify publishable contents
         # Catches a `files` entry that omits something a consumer needs, such as
@@ -69,3 +101,12 @@ jobs:
             (cd "$dir" && pnpm pack --dry-run 2>&1 | tail -n 30)
             echo "::endgroup::"
           done
+
+      - name: Verify the native bundle ships its addon
+        # The loader falls back to the shipped tools when the addon is missing,
+        # so a tarball without it fails quietly. This turns that into a red build.
+        run: |
+          set -euo pipefail
+          cd packages/native-tools
+          pnpm pack --dry-run 2>&1 | tee /tmp/native-tools-pack.txt
+          grep -qE 'native/dsh-natives\.[a-z0-9]+-[a-z0-9]+\.[a-f0-9]+\.node' /tmp/native-tools-pack.txt

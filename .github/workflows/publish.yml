@@ -1,5 +1,14 @@
 name: Publish
 
+# Releases are driven by Conventional Commits. `@d0nj/dsh-native-tools` ships a
+# N-API addon, so the addon is built on every host platform first and the tarball
+# packs all of them: the loader picks the file matching the running platform, and
+# a missing one silently falls back to the shipped tools.
+#
+# The matrix covers linux-x64, darwin-arm64 and win32-x64. darwin-x64 and
+# linux-arm64 have no hosted runner entry here yet; add them before claiming
+# those platforms.
+
 on:
   push:
     branches: [main]
@@ -13,8 +22,84 @@ permissions:
   contents: read
 
 jobs:
+  prebuild:
+    name: Addon (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x64
+          - os: macos-latest
+            label: darwin-arm64
+          - os: windows-latest
+            label: win32-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Use pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.8.2
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+
+      - name: Use Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Use CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq cmake
+            else
+              echo "::error::cmake is required to build the WebAssembly grammar support and is missing"
+              exit 1
+            fi
+          fi
+          cmake --version | head -1
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore the Rust cache
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Build the addon
+        env:
+          DSH_NATIVE_WASM: "1"
+        run: pnpm --filter @d0nj/dsh-native-tools build:native
+
+      - name: Upload the addon
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.label }}
+          path: packages/native-tools/native/*.node
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Release
+    needs: prebuild
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -41,14 +126,35 @@ jobs:
       - name: Upgrade npm for trusted publishing
         run: npm install --global npm@11
 
+      - name: Download the prebuilt addons
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: packages/native-tools/native
+          merge-multiple: true
+
+      - name: Use Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Use CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq cmake
+          fi
+          cmake --version | head -1
+
       - name: Install
         run: pnpm install --frozen-lockfile
 
       - name: Verify
-        run: pnpm exec turbo run build typecheck test check
+        env:
+          DSH_NATIVE_WASM: "1"
+        run: pnpm exec turbo run build:native build typecheck test check
 
       - name: Release
         run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
