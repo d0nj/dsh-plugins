@@ -35,6 +35,8 @@ jobs:
           - os: windows-latest
             label: win32-x64
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,8 +52,11 @@ jobs:
           node-version: 22.14.0
           cache: pnpm
 
-      - name: Use Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo --version
 
       - name: Use CMake
         shell: bash
@@ -106,6 +111,8 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    env:
+      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -133,8 +140,10 @@ jobs:
           path: packages/native-tools/native
           merge-multiple: true
 
-      - name: Use Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          cargo --version
 
       - name: Use CMake
         shell: bash

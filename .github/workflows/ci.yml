@@ -26,6 +26,8 @@ jobs:
   verify:
     name: Build and test
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -41,8 +43,10 @@ jobs:
           node-version: 22.14.0
           cache: pnpm
 
-      - name: Use Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          cargo --version
 
       - name: Use CMake
         shell: bash
