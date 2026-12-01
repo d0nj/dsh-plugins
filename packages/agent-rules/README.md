@@ -1,5 +1,9 @@
 # `@d0nj/dsh-agent-rules`
 
+> **Deprecated.** The installed Harness now does this itself. `@deepseek-ai/dsh-agent-instructions` discovers `AGENTS.md` and `CLAUDE.md`, walks the project root down to the session directory, reads the user-global files under `~/.dsh` and `~/.agents`, applies the local overlays, dedupes per candidate and budgets the bytes. This package's patch now contributes **no rows**, so installing it changes nothing. Remove it from `dsh.profile.bundles` and from the profile's dependencies.
+>
+> The one thing it did that the shipped loader does not: present the files as **system-prompt sections** rather than a user-role `<system-reminder>` framed as guidance that a more specific instruction may outrank. If you want that framing back, restore the previous `cordis.patch.yml` from git history — but it disables the shipped loader to avoid double presentation, so you are choosing one presentation over the other.
+
 Makes the user-global `AGENTS.md` binding.
 
 ## Why
