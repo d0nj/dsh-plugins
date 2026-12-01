@@ -35,8 +35,6 @@ jobs:
           - os: windows-latest
             label: win32-x64
     runs-on: ${{ matrix.os }}
-    env:
-      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -54,6 +52,8 @@ jobs:
 
       - name: Install the pinned Rust toolchain
         shell: bash
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: |
           set -euo pipefail
           cargo --version
@@ -92,6 +92,7 @@ jobs:
       - name: Build the addon
         env:
           DSH_NATIVE_WASM: "1"
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: pnpm --filter @d0nj/dsh-native-tools build:native
 
       - name: Upload the addon
@@ -111,8 +112,6 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
-    env:
-      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -141,6 +140,8 @@ jobs:
           merge-multiple: true
 
       - name: Install the pinned Rust toolchain
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: |
           set -euo pipefail
           cargo --version
@@ -161,6 +162,7 @@ jobs:
       - name: Verify
         env:
           DSH_NATIVE_WASM: "1"
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: pnpm exec turbo run build:native build typecheck test check
 
       - name: Release

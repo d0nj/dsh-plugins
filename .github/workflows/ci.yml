@@ -26,8 +26,6 @@ jobs:
   verify:
     name: Build and test
     runs-on: ubuntu-latest
-    env:
-      RUSTUP_HOME: ${{ runner.temp }}/rustup
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -44,6 +42,8 @@ jobs:
           cache: pnpm
 
       - name: Install the pinned Rust toolchain
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: |
           set -euo pipefail
           cargo --version
@@ -88,6 +88,7 @@ jobs:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
           DSH_NATIVE_WASM: "1"
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: pnpm exec turbo run build:native build typecheck test check
 
       - name: Verify publishable contents
