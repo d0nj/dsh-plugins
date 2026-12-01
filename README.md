@@ -9,14 +9,14 @@ Each package is a `dsh` bundle: it declares `dsh.bundle.patch` in its `package.j
 | Package | What it adds |
 |---|---|
 | [`@d0nj/dsh-websearch-multi`](packages/websearch-multi) | Thirteen `web_search` backends, four `web_fetch` backends and three combo providers behind the existing `ctx.web` seam. |
-| [`@d0nj/dsh-ui-custom`](packages/ui-custom) | Thirty light/dark theme presets, colour tokens, typography and radius/density geometry for the Web UI, edited live in a Theme Studio settings panel. |
+| [`@d0nj/dsh-ui-custom`](packages/ui-custom) | Thirty light/dark theme presets, colour tokens, typography and radius/density geometry for the Web UI, edited live in a Theme Studio settings panel, plus chat narration: live assistant-step, verbose tool and context-card renderers with a system-prompt rule for one-line intent and batched reads. |
 | [`@d0nj/dsh-git-bash`](packages/git-bash) | A working `bash` tool on Windows, backed by Git Bash, beside the shipped `pwsh` tool. |
 | [`@d0nj/dsh-agent-rules`](packages/agent-rules) | `AGENTS.md`, `CLAUDE.md` and `*.local.md` as binding system-prompt sections, replacing the advisory reminder that agents can talk themselves out of. |
 | [`@d0nj/dsh-browser`](packages/browser) | A headless-by-default Chromium the agent drives through the `browser` tool: pages read as numbered accessibility outlines, then clicked, typed and scrolled by ref. |
 | [`@d0nj/dsh-init`](packages/init) | The `/init` command: queues a repository-survey brief so the agent writes or refreshes its `AGENTS.md`. |
 | [`@d0nj/dsh-stats`](packages/stats) | A **Token usage** page in the sidebar: lifetime input, cache-read, cache-write and output totals across every Session, with charts and a models.dev spend estimate. |
-| [`@d0nj/dsh-narration`](packages/narration) | Each assistant step rendered in the chat as frame-paced reasoning and tool rows, plus a system-prompt rule for one-line intent and batched reads. |
 | [`@d0nj/dsh-codemode`](packages/codemode) | A `run_code` tool and Codemode preset: one TypeScript program composes the other tools through `tools.*`, with `catalog.search`/`describe` for the rest. |
+| [`@d0nj/dsh-native-tools`](packages/native-tools) | Rust-backed `grep`, `glob`, `read`, `edit` and `ast_grep`/`ast_edit` engines running in-process through an N-API addon, plus an opt-in Rust `write`, with wasm grammars for languages outside the linked ten. |
 
 ## Requirements
 
@@ -60,6 +60,6 @@ Merge to `main`; the commit messages decide the release. [`.github/workflows/pub
 
 - `fix(...)` releases a patch, `feat(...)` a minor, and a `BREAKING CHANGE:` footer a major.
 - Scope the commit to the package it changes (`feat(ui-custom): ...`); a commit touching several packages releases each of them.
-- npm authentication prefers OIDC trusted publishing. A package that does not exist on npm cannot be created that way, so add an `NPM_TOKEN` repository secret (`gh secret set NPM_TOKEN`) if the bot should create a new package; otherwise its first version needs one manual publish.
+- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot be created that way, so its first version is published manually once and the bot takes over from there.
 - Keep the workflow filename `publish.yml`: npm trusted publishers are configured against it.
 - A push that only touches root files (docs, CI, this driver) releases nothing. Run `pnpm release:dry` with a `GITHUB_TOKEN` to preview what a push would release.

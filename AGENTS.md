@@ -13,7 +13,6 @@ Turborepo monorepo of [Cordis](https://cordis.js.org) bundles ("dsh plugins") fo
 | `@d0nj/dsh-browser` | `packages/browser` | [`packages/browser/AGENTS.md`](packages/browser/AGENTS.md) |
 | `@d0nj/dsh-init` | `packages/init` | [`packages/init/AGENTS.md`](packages/init/AGENTS.md) |
 | `@d0nj/dsh-stats` | `packages/stats` | [`packages/stats/AGENTS.md`](packages/stats/AGENTS.md) |
-| `@d0nj/dsh-narration` | `packages/narration` | [`packages/narration/AGENTS.md`](packages/narration/AGENTS.md) |
 | `@d0nj/dsh-codemode` | `packages/codemode` | [`packages/codemode/README.md`](packages/codemode/README.md) |
 
 Read the package file before touching that package's `src/`. This file covers only what is shared.
@@ -30,7 +29,7 @@ pnpm-workspace.yaml (packages/*)
 
 Three layers every plugin follows:
 
-1. **Manifest** — `dsh.bundle.patch` (every package) and `dsh.client` (browser half: ui-custom, narration, stats).
+1. **Manifest** — `dsh.bundle.patch` (every package) and `dsh.client` (browser half: ui-custom, stats).
 2. **Host entry** `src/index.ts` — `name` (bare directory name), `inject`, `Config` (schemastery), and either `apply(ctx, config)` returning a disposer or, in `git-bash` only, a default-exported service class whose static `Config` holds the schema.
 3. **Seam usage** — obtain capabilities from `ctx` only (`ctx.web`, `ctx.logger(name)`, `ctx.get('credentials')`, `ctx.effect`); `inject` guarantees their presence.
 
@@ -68,7 +67,7 @@ pnpm typecheck           # tsc -p tsconfig.test.json --noEmit
 pnpm test                # pretest compiles dist-test/, then node --test
 pnpm check               # node --check on emitted entry points
 pnpm clean               # rm dist/ dist-test/
-pnpm exec turbo run build typecheck test check   # exactly what CI runs
+pnpm exec turbo run build:native build typecheck test check   # exactly what CI runs
 pnpm release:dry         # semantic-release dry run for every package (needs GITHUB_TOKEN)
 pnpm release             # release every changed package; publish.yml runs this
 ```
@@ -124,12 +123,16 @@ Turbo caching:
 | `turbo.json` | task graph: `test`/`check` depend on `build`, `typecheck` on `^build` |
 | `pnpm-workspace.yaml` | `packages/*` only — no `workspaces` field, so npm/yarn won't link |
 | `scripts/release.mjs` | runs semantic-release once per public package, each with its own `<name>@<version>` tag format |
-| `.github/workflows/ci.yml` | `turbo run build typecheck test check` + `pnpm pack --dry-run` per non-private package |
-| `.github/workflows/publish.yml` | semantic-release on `main`: version from Conventional Commits, tag, GitHub release, npm upload; OIDC trusted publishing with an optional `NPM_TOKEN` |
+| `.github/workflows/ci.yml` | `turbo run build:native build typecheck test check` + `pnpm pack --dry-run` per non-private package, plus a check that the native-tools tarball carries its `.node` |
+| `crates/dsh-natives/` | N-API addon: in-process grep, glob, read windowing and summaries, literal edit, the line diff engine, AST search/rewrite and wasm grammars for `packages/native-tools` |
+| `.github/workflows/publish.yml` | semantic-release on `main`: version from Conventional Commits, tag, GitHub release, npm upload; npm auth is OIDC trusted publishing only, no `NPM_TOKEN` |
 
 ## Runtime / Tooling Preferences
 
 - **Node ≥ 22** (CI pins `22.14.0`), **pnpm 12.8.2** (`packageManager` field, both workflows, lockfile v9).
+- **Rust 1.99.1** (`rust-toolchain.toml`) builds the N-API addon behind `packages/native-tools` from `crates/dsh-natives`. `build:native` is a turbo task with `native/**` outputs, so any package whose tests load the addon needs a toolchain; a missing addon is a soft failure at runtime by design.
+- The addon crate sets `[lib] test = false`: a N-API cdylib cannot be linked into a `cargo test` executable on Linux (`undefined symbol: napi_*`). Behaviour is covered by `node:test` against the loaded addon instead, which runs on every platform.
+- `DSH_NATIVE_WASM=1` compiles the WebAssembly grammar support, which pulls wasmtime and **needs `cmake`**; both workflows install it. Turbo's `env` list carries the flag into `build:native` and `test`, and strict env mode would otherwise strip it.
 - **ESM only** — no CJS, no dual exports. `require()` of these packages fails.
 - Turborepo for ordering/caching only: no project references, no `tsc -b`; `tsBuildInfoFile` is inert (nothing sets `incremental`/`composite`).
 - Harness peers follow the runtime line (`@deepseek-ai/cordis ~4.1.0`, `schemastery ~3.19.0`, `dsh-* ^0.2.2-rc.5`) and are **duplicated into `devDependencies`** so `pnpm install` supplies real types. Keep both lists identical. Keep each `dsh-*` range inside the running Harness minor line: the Host skips any bundle whose declared `dsh-*` peers do not satisfy its own version, so an exact pin silently disables every plugin on the next Harness release.
@@ -137,7 +140,7 @@ Turbo caching:
 - Secrets live in the dsh credential store, never files. `.gitignore` fuses two patterns into one token (`.env.local*.tgz`), so `*.tgz` and `.env.local` are *not* ignored.
 - Release: merging to `main` releases, driven by Conventional Commits. `publish.yml` runs `scripts/release.mjs`, which runs semantic-release per package with `semantic-release-monorepo`: only commits touching a package's files count, versions come from each package's `<name>@<version>` tags, and the GitHub release plus npm upload follow. Never bump a version by hand.
 - Tag format is `<name>@<version>` for every package, and the workflow filename `publish.yml` is the trusted publisher registered on npm, so do not rename it.
-- A package that does not exist on npm cannot be created through OIDC trusted publishing: its first version needs either one manual publish or the `NPM_TOKEN` secret. semantic-release starts a package at `1.0.0` when no tag exists, so backfill a `<name>@<version>` tag when a published version predates the bot.
+- A package that does not exist on npm cannot be created through OIDC trusted publishing: its first version is published manually once, then the bot takes over. There is no `NPM_TOKEN` secret. semantic-release starts a package at `1.0.0` when no tag exists, so backfill a `<name>@<version>` tag when a published version predates the bot.
 
 ## Testing & QA
 
@@ -146,4 +149,4 @@ Turbo caching:
 - Naming: `src/<subject>.test.ts`; `describe(<exported symbol group>)` + `it('<behavior sentence>')`; assertion messages act as labels.
 - No mocking libraries and no network: swap `globalThis.fetch` via a `stubFetch(handler)` helper (restore in `finally`), build `Response` with a small `json(body, status)` helper, and inject stubs through the seam's constructor/lookup instead of module mocking.
 - Permanent tests target behavior, boundaries, invariants, errors — not wiring or forwarding.
-- Before claiming done: `pnpm exec turbo run build typecheck test check`, plus the runtime check relevant to the change. Tests are not proof for UI/browser behavior.
+- Before claiming done: `pnpm exec turbo run build:native build typecheck test check`, plus the runtime check relevant to the change. Tests are not proof for UI/browser behavior.
