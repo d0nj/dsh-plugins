@@ -7,12 +7,24 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "!dist/**/*.tsbuildinfo"]
     },
+    "build:native": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/Cargo.lock",
+        "$TURBO_ROOT$/rust-toolchain.toml",
+        "$TURBO_ROOT$/crates/**"
+      ],
+      "env": ["DSH_NATIVE_WASM"],
+      "outputs": ["native/**"]
+    },
     "typecheck": {
       "dependsOn": ["^build"],
       "outputs": []
     },
     "test": {
       "dependsOn": ["build"],
+      "env": ["DSH_NATIVE_WASM"],
       "outputs": []
     },
     "check": {

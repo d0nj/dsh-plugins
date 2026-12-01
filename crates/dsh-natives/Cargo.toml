@@ -1,0 +1,40 @@
+[package]
+name = "dsh-natives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native N-API core behind the @d0nj Rust tool bundles for DeepSeek Harness"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+default = []
+wasm-grammars = ["tree-sitter/wasm"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi9"] }
+napi-derive = "3"
+grep = "0.3"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+globset = "0.4"
+ast-grep-core = { version = "0.41", default-features = false, features = ["tree-sitter"] }
+tree-sitter = "0.26"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-md = "0.5"
+tree-sitter-yaml = "0.7"
+tree-sitter-go = "0.25"
+zstd = "0.13"
+similar = "2"
+
+[build-dependencies]
+napi-build = "2"

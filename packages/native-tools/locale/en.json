@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Rust Tool Core",
+    "description": "Replaces grep, glob, read and edit with a native Rust core linked into the Harness process: no ripgrep process per search, line windowing and literal edits computed off the JavaScript thread, and DSH's own result envelopes, presentation cards and filesystem intents preserved."
+  }
+}

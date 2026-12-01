@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Rust 工具内核",
+    "description": "以链接进 Harness 进程的 Rust 原生内核替换 grep、glob、read 与 edit：搜索不再为每次调用启动 ripgrep 进程，行窗口与字面量替换在 JavaScript 线程之外计算，同时保留 DSH 的结果信封、展示卡片与文件系统意图。"
+  }
+}

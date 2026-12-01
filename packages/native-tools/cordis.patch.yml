@@ -1,0 +1,33 @@
+# Registers Rust-backed replacements for the shipped file and search tools.
+#
+# The row is inserted, never overridden. It registers nothing on its own scope:
+# the shipped tool rows are mounted *inside* every agent preset, so a
+# registration at profile scope would collide, and a patch cannot reach a
+# preset's inner rows by id. Each tool is instead registered through
+# `agent/created` into that agent's own scope, which shadows the preset
+# definition by name — the same mechanism `@d0nj/dsh-agent-rules` uses for its
+# system-prompt section.
+#
+# `write`, `apply_patch` and `read_image` keep the shipped implementation, so
+# this row lists only the four tools it owns.
+- insert:
+    - id: native-tools
+      name: '@d0nj/dsh-native-tools'
+      config:
+        grep: true
+        glob: true
+        read: true
+        edit: true
+        write: false
+        astGrep: true
+        astEdit: true
+        grepMaxMatches: 250
+        grepMaxLineBytes: 2000
+        globMaxResults: 100
+        readLimit: 2000
+        readMaxLineLength: 2000
+        readMaxBytes: 51200
+        readSummaryMinLines: 200
+        readSummaryMinBodyLines: 6
+        grammarAutoDownload: true
+        timeoutMs: 30000
