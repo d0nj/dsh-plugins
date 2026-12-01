@@ -21,10 +21,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 
 import { DEFAULT_GEOMETRY, FONT_FAMILY_FIELDS, FONT_ROLES, FONT_SIZE_FIELDS, FONT_SIZE_RANGES, PRESETS, TOKEN_SPECS } from '../spec.js'
-import { planTypography, resolveCustomization } from '../resolve.js'
+import { familyNames, planTypography, resolveCustomization } from '../resolve.js'
+import { findHostedFont, loadHostedFont } from './hosted-fonts.js'
 import { ThemeStudio } from './panel.js'
+import { registerToolViews, toolViewComponent } from './toolview.js'
+import { registerChat } from './chat/index.js'
 import type { PanelActions, PanelState } from './panel.js'
-import type { AppliedTypography, CustomizationDocument, FontApplication } from '../resolve.js'
+import type { AppliedTypography, CustomizationDocument, FontApplication, Typography } from '../resolve.js'
 import type { FontRole } from '../spec.js'
 
 /** One token's value per palette mode, as ctx.theme.overrideTokens requires. */
@@ -167,6 +170,22 @@ function applyTypography(theme: ThemeService, plan: readonly FontApplication[]):
   }
 }
 
+function stacksInUse(typography: Typography, applied: AppliedTypography): string[] {
+  return FONT_ROLES.map((role) => {
+    const requested = typography[FONT_FAMILY_FIELDS[role]].trim()
+    return requested === '' ? (applied.fontFamilies[role] ?? '') : requested
+  })
+}
+
+function ensureHostedFonts(stacks: readonly string[]): void {
+  for (const stack of stacks) {
+    for (const family of familyNames(stack)) {
+      const hosted = findHostedFont(family)
+      if (hosted !== undefined) void loadHostedFont(hosted)
+    }
+  }
+}
+
 function swallow(operation: () => void): void {
   try {
     operation()
@@ -196,7 +215,7 @@ export function apply(ctx: Context): void {
 function reportFailure(ctx: Context, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error)
   const logger = (ctx as unknown as { logger?: (name: string) => { error: (msg: string) => void } }).logger
-  logger?.('ui-custom').error("theme customization disabled: " + message)
+  logger?.('ui-custom').error('ui-custom disabled: ' + message)
 }
 
 /**
@@ -239,9 +258,11 @@ function applyInner(ctx: Context): void {
     disposeLayer = theme.overrideTokens(OVERRIDE_SOURCE, resolved.tokens)
 
     const key = JSON.stringify(document.typography)
-    if (key === appliedTypography) return
-    appliedTypography = key
-    applyTypography(theme, planTypography(resolved.typography, readTypography(theme)))
+    if (key !== appliedTypography) {
+      appliedTypography = key
+      applyTypography(theme, planTypography(resolved.typography, readTypography(theme)))
+    }
+    ensureHostedFonts(stacksInUse(resolved.typography, readTypography(theme)))
   }
 
   ctx.effect(() => form.subscribe(refresh))
@@ -255,6 +276,31 @@ function applyInner(ctx: Context): void {
   } catch (error) {
     reportFailure(ctx, error)
   }
+
+  try {
+    if (ReactImpl !== undefined) {
+      registerToolViews(toolSlots(ctx), toolViewComponent(ReactImpl), (mount) => { ctx.effect(mount) })
+    }
+  } catch (error) {
+    reportFailure(ctx, error)
+  }
+
+  try {
+    if (ReactImpl !== undefined) {
+      registerChat(ctx, ReactImpl as unknown as Parameters<typeof registerChat>[1])
+    }
+  } catch (error) {
+    reportFailure(ctx, error)
+  }
+}
+
+interface ToolSlotRegistry {
+  inject(owner: string, register: () => () => void): void
+  register(options: { name: string; key: string }, component: unknown): () => void
+}
+
+function toolSlots(ctx: Context): ToolSlotRegistry {
+  return (ctx as unknown as { slots: ToolSlotRegistry }).slots
 }
 
 /**

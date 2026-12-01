@@ -13,9 +13,11 @@
  * @module @d0nj/dsh-ui-custom
  */
 import z from '@deepseek-ai/schemastery'
-import type { Volatile } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 
 import { DEFAULT_GEOMETRY, DENSITIES, FONT_SIZE_RANGES, PRESET_IDS, RADIUS_MAX, RADIUS_MIN } from './spec.js'
+import { SECTION_NAME, SECTION_ORDER, buildNarrationSection } from './chat/narration/prompt.js'
+import { switchesOf } from './chat/narration/switches.js'
 import type { CustomizationDocument } from './resolve.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
@@ -74,6 +76,46 @@ const GeometryConfig = z.object({
     .description('Spacing density.'),
 })
 
+const NarrationConfig = z.object({
+  enabled: z
+    .boolean()
+    .default(true)
+    .description('Master switch for narration. Off skips the prompt section and every chat renderer.'),
+  liveReasoning: z
+    .boolean()
+    .default(true)
+    .description(
+      'Replace the assistant row with the live narration renderer. Off restores the shipped row, including its message actions and inline images.',
+    ),
+  verboseTools: z
+    .boolean()
+    .default(true)
+    .description(
+      'Render every tool call with its arguments and full output inline. Off restores the shipped tool rows and their per-tool views.',
+    ),
+  contextCards: z
+    .boolean()
+    .default(true)
+    .description(
+      'Render injected and recalled context as a framed card with a two-line preview. Off restores the shipped disclosure row.',
+    ),
+  intentLine: z
+    .boolean()
+    .default(true)
+    .description('Require one sentence of intent in the same message as every tool call.'),
+  parallelReads: z
+    .boolean()
+    .default(true)
+    .description('Ask for independent read-only calls to be batched into one message.'),
+  intentWords: z
+    .number()
+    .step(1)
+    .min(8)
+    .max(60)
+    .default(24)
+    .description('Upper bound on the intent sentence, in words.'),
+})
+
 /**
  * The plugin's config: one customization document.
  *
@@ -95,6 +137,7 @@ export const Config: ReturnType<typeof z.object> = z.object({
     .description('Per-token overrides applied over the preset, keyed by CSS custom property name.'),
   typography: TypographyConfig.volatile(),
   geometry: GeometryConfig.volatile(),
+  narration: NarrationConfig.volatile(),
 })
 
 /**
@@ -115,6 +158,15 @@ export interface PluginConfig {
     terminalFontSize?: number
   }
   geometry?: { radius?: number; density?: 'compact' | 'comfortable' | 'spacious' }
+  narration?: {
+    enabled?: boolean
+    liveReasoning?: boolean
+    verboseTools?: boolean
+    contextCards?: boolean
+    intentLine?: boolean
+    parallelReads?: boolean
+    intentWords?: number
+  }
 }
 
 /**
@@ -128,18 +180,12 @@ export interface PluginConfig {
  */
 export function toDocument(input: unknown): CustomizationDocument {
   const config = (input ?? {}) as PluginConfig
-  const read = <T,>(value: Volatile<T | undefined> | T | undefined): T | undefined => {
-    if (value !== null && typeof value === 'object' && 'get' in value) {
-      return (value as Volatile<T | undefined>).get() as T | undefined
-    }
-    return value as T | undefined
-  }
-  const geometry = read(config.geometry)
-  const typography = read(config.typography)
+  const geometry = unwrap(config.geometry)
+  const typography = unwrap(config.typography)
   const density = geometry?.density
   return {
-    basePreset: read(config.basePreset) ?? 'none',
-    tokens: read(config.tokens) ?? {},
+    basePreset: unwrap(config.basePreset) ?? 'none',
+    tokens: unwrap(config.tokens) ?? {},
     typography: {
       textFontFamily: typography?.textFontFamily ?? '',
       codeFontFamily: typography?.codeFontFamily ?? '',
@@ -157,13 +203,46 @@ export function toDocument(input: unknown): CustomizationDocument {
   }
 }
 
+function unwrap<T>(value: Volatile<T | undefined> | T | undefined): T | undefined {
+  if (value !== null && typeof value === 'object' && 'get' in value) {
+    return (value as Volatile<T | undefined>).get() as T | undefined
+  }
+  return value as T | undefined
+}
+
+interface PromptSection {
+  readonly name: string
+  readonly order: number
+  readonly text: string
+}
+
+interface PromptService {
+  section(section: PromptSection): () => void
+}
+
 /**
  * Host plugin body.
  *
- * The Host contributes nothing at runtime: the browser half owns the theme
+ * Registers the narration prompt section; the browser half owns the theme
  * layer and fonts, and the settings service owns persistence.
  */
-export function apply(): void {}
+export function apply(ctx: Context, config: PluginConfig): () => void {
+  const switches = switchesOf({ ...config, narration: unwrap(config.narration) })
+  if (switches.enabled === false) return () => {}
+  const text = buildNarrationSection({
+    intentLine: switches.intentLine ?? true,
+    parallelReads: switches.parallelReads ?? true,
+    intentWords: switches.intentWords ?? 24,
+  })
+  if (text === null) return () => {}
+  const fiber = ctx.inject(['systemPrompt'], (scoped) => {
+    const prompt = (scoped as unknown as { systemPrompt: PromptService }).systemPrompt
+    return prompt.section({ name: SECTION_NAME, order: SECTION_ORDER, text })
+  })
+  return () => {
+    void fiber.dispose()
+  }
+}
 
 export { PRESETS, TOKEN_SPECS, TOKEN_GROUPS, PRESET_IDS } from './spec.js'
 export { resolveCustomization } from './resolve.js'
