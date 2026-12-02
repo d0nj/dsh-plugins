@@ -75,7 +75,7 @@ package path.
 ## `@d0nj/dsh-native-tools`
 
 The engines are a N-API addon, `native/dsh-natives.<platform>-<arch>.<hash>.node`. The published
-tarball carries a prebuilt addon for **win32-x64, linux-x64 and darwin-arm64**, so an installed copy
+tarball carries a prebuilt addon for **linux-x64 and win32-x64**, so an installed copy
 needs **no Rust toolchain, no cmake and no build step**; `pnpm install` in the profile directory is
 the whole procedure.
 
@@ -90,8 +90,8 @@ releases](https://github.com/d0nj/dsh-plugins/releases) as well: download the
 directory (`~/.dsh/profiles/<profile>/node_modules/@d0nj/dsh-native-tools/native/`). The loader picks
 the file matching the running platform by modification time, so no further configuration is needed.
 
-**darwin-x64** has no prebuilt addon. Build it from source (see the contributor section below) or run
-with the shipped tools.
+**macOS** has no prebuilt addon on either architecture. Build it from source (see the contributor
+section below) or run with the shipped tools.
 
 `grammars.json` pins the wasm grammar manifest by SHA-256 and byte size. `grammarAutoDownload: true`
 fetches `<name>.wasm.zst` from `grammarBaseUrl` into `grammarDir` (`~/.dsh/grammars`) on first use;

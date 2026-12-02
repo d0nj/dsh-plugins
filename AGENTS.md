@@ -146,7 +146,7 @@ Turbo caching:
 - Never edit a version by hand: Conventional Commits decide it, and each package versions from its own `<name>@<version>` tag.
 - Keep the workflow filename `publish.yml`; it is the trusted publisher registered on npm.
 - npm auth is OIDC trusted publishing, with no `NPM_TOKEN` secret. A package missing from the registry needs one first publish (a staged approval or a manual publish plus its tag).
-- The native tarball carries exactly one addon per packed platform (linux-x64, darwin-arm64, win32-x64); linux-arm64 ships as a GitHub release asset only. `publish.yml` asserts all three before Release, so do not skip or weaken that step.
+- The native tarball carries exactly one addon per packed platform (linux-x64, win32-x64); linux-arm64 ships as a GitHub release asset only, and macOS builds from source. `publish.yml` asserts exactly those two and rejects any other platform before Release, so do not skip or weaken that step.
 - Each package keeps its own generated `CHANGELOG.md`; never edit it by hand, and never disable the changelog or git plugin in [`release.config.mjs`](release.config.mjs).
 - `build:native` and `test` declare `DSH_NATIVE_WASM` in turbo `env` and `RUSTUP_HOME` in `passThroughEnv`; strict env mode drops undeclared variables, so removing either breaks the addon build.
 

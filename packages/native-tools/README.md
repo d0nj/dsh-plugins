@@ -95,7 +95,7 @@ pnpm --filter @d0nj/dsh-native-tools build          # tsc → dist/
 pnpm --filter @d0nj/dsh-native-tools test           # cargo + node --test over the real addon
 ```
 
-The crate lives at `crates/dsh-natives` and is built for N-API v9 (Host runs Electron 44 / Node 24 / napi 10). Only the host platform is built, so a publish needs one prebuild per target (`win32-x64`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `linux-arm64`) plus a Rust toolchain in CI.
+The crate lives at `crates/dsh-natives` and is built for N-API v9 (Host runs Electron 44 / Node 24 / napi 10). Only the host platform is built, so a publish needs one prebuild per shipped target (`win32-x64`, `linux-x64`, `linux-arm64`) plus a Rust toolchain in CI; macOS builds from source.
 
 Addon files carry a content hash in their name because Windows keeps a loaded `.node` mapped and refuses an overwrite: a rebuild while the Harness is running writes a new file, and the loader picks the newest match by mtime. Old files are pruned on the next build once they are unlocked. A missing addon is not fatal: the row logs one error and registers nothing, leaving the shipped tools in place.
 
@@ -103,7 +103,7 @@ Addon files carry a content hash in their name because Windows keeps a loaded `.
 
 `.github/workflows/ci.yml` installs a Rust toolchain when the runner has none, caches `~/.cargo` with `target`, runs `turbo run build:native build typecheck test check`, and then packs this package and fails if the tarball has no hashed `.node` — the loader falls back silently, so that check is what keeps a broken artifact from shipping.
 
-`.github/workflows/publish.yml` builds the addon on `ubuntu-latest`, `macos-latest` and `windows-latest`, uploads the three artifacts, and the release job downloads them into `native/` before packing, so one tarball carries every prebuilt platform and the loader picks the match at install time. `darwin-x64` and `linux-arm64` are not in that matrix yet.
+`.github/workflows/publish.yml` builds the addon on `ubuntu-latest` and `windows-latest`, uploads the two artifacts, and the release job downloads them into `native/` before packing, so one tarball carries every prebuilt platform and the loader picks the match at install time. `linux-arm64` is built on `ubuntu-24.04-arm` as a GitHub release asset only, and macOS is not in that matrix.
 
 ## Deps
 

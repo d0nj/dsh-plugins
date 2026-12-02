@@ -3,7 +3,7 @@
 Two workflows run on a push to `main`:
 
 - [`ci.yml`](.github/workflows/ci.yml) verifies every push and pull request: `cargo fmt --check` and clippy over the addon, `turbo run build:native build typecheck test check`, a `pnpm pack --dry-run` per package, and a check that the native tarball carries this runner's addon.
-- [`publish.yml`](.github/workflows/publish.yml) builds the native addon on four runners, repeats the verification, then releases every changed package to npm and opens its GitHub release.
+- [`publish.yml`](.github/workflows/publish.yml) builds the native addon on three runners, repeats the verification, then releases every changed package to npm and opens its GitHub release.
 
 Both also run on `workflow_dispatch`. Keep the workflow filename `publish.yml`: it is the trusted publisher registered on npm.
 
@@ -31,15 +31,14 @@ The plugin list lives in [`release.config.mjs`](release.config.mjs), passed to s
 | Runner | Platform | Destination |
 |---|---|---|
 | `ubuntu-latest` | linux-x64 | npm tarball |
-| `macos-latest` | darwin-arm64 | npm tarball |
 | `windows-latest` | win32-x64 | npm tarball |
 | `ubuntu-24.04-arm` | linux-arm64 | GitHub release asset only |
 
-- darwin-x64 has no leg: no macOS Intel runner is provisioned, so that platform builds from source.
+- macOS has no leg on either architecture: no macOS runner is provisioned, so darwin-arm64 and darwin-x64 build from source.
 - Every leg builds with `DSH_NATIVE_WASM=1` and `cmake` on `PATH`. `turbo.json` carries `DSH_NATIVE_WASM` in `env` and `RUSTUP_HOME` in `passThroughEnv` for `build:native` and `test`.
 - Artifact names separate the destinations: `native-<label>` for tarball platforms, `addon-<label>` for the asset-only one.
-- The release job downloads both sets into `$RUNNER_TEMP/addons` with `merge-multiple: true`, then replaces `packages/native-tools/native/` with the three tarball platforms after `Verify`, so the linux addon that `Verify` rebuilds cannot duplicate the packed one.
-- `Verify every packed platform is in the tarball` fails the run unless `pnpm pack --dry-run` lists a `.node` for linux-x64, darwin-arm64 and win32-x64. It runs before `Release`.
+- The release job downloads both sets into `$RUNNER_TEMP/addons` with `merge-multiple: true`, then replaces `packages/native-tools/native/` with the two tarball platforms after `Verify`, so the linux addon that `Verify` rebuilds cannot duplicate the packed one.
+- `Verify the tarball carries exactly linux-x64 and win32-x64` fails the run unless `pnpm pack --dry-run` lists a `.node` for linux-x64 and win32-x64, and fails again if it lists a `.node` for any other platform. It runs before `Release`.
 - `Attach the addons to the native-tools release` uploads every `.node` in `$RUNNER_TEMP/addons` to the release whose tag points at `HEAD`, with `--clobber`, so a rerun is safe.
 
 ## First publish of a new package
