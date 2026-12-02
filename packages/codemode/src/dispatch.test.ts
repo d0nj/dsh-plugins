@@ -41,6 +41,17 @@ function delay(ms: number): Promise<void> {
   })
 }
 
+function holdLoopOpen<T>(work: Promise<T>): Promise<T> {
+  const handle = setTimeout(() => {}, 5_000)
+  return work.finally(() => {
+    clearTimeout(handle)
+  })
+}
+
+function drain(harness: Harness): Promise<void> {
+  return holdLoopOpen(harness.dispatcher.drain())
+}
+
 function wrapWaterfall(ctx: Context, event: string, ms: number): void {
   const bus = ctx as unknown as { waterfall: (...args: unknown[]) => Promise<unknown> }
   const original = bus.waterfall.bind(ctx)
@@ -242,7 +253,7 @@ describe('NestedDispatcher failures', () => {
       assert.equal(error.message, '[UNKNOWN_TOOL] missing: unknown tool "missing"')
       return true
     })
-    await harness.dispatcher.drain()
+    await drain(harness)
   })
 
   it('rejects invalid arguments with TOOL_ARGS', async () => {
@@ -253,7 +264,7 @@ describe('NestedDispatcher failures', () => {
       assert.match(error.message, /^\[TOOL_ARGS\] echo: invalid arguments: /u)
       return true
     })
-    await harness.dispatcher.drain()
+    await drain(harness)
   })
 
   it('rejects non-JSON arguments with a named TOOL_ARGS failure before dispatch', async () => {
@@ -274,7 +285,7 @@ describe('NestedDispatcher failures', () => {
     })
     assert.deepEqual(harness.appends, [], 'an unsubmittable call never reaches the transcript')
     assert.deepEqual(harness.dispatcher.abandonedCalls(), [])
-    await harness.dispatcher.drain()
+    await drain(harness)
   })
 
   it('records a preparation failure once and never reports it as abandoned', async () => {
@@ -285,7 +296,7 @@ describe('NestedDispatcher failures', () => {
       assert.equal(error.message, '[TOOL_FAILURE] echo: pre-execute guard failed')
       return true
     })
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.deepEqual(
       harness.appends.map(record => record.type),
       ['tool/ptc-dispatch-start', 'tool/ptc-dispatch'],
@@ -312,14 +323,14 @@ describe('NestedDispatcher deadlines', () => {
       return true
     })
     assert.ok(Date.now() - started < 150, 'the deadline rejects before the tool settles')
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.deepEqual(harness.dispatcher.stalledCalls(), ['slow exceeded 20ms'])
   })
 
   it('reports no stall when every call settles inside its budget', async () => {
     const harness = await harnessFor([sleepingTool('quick', 5)], { subCallTimeoutMs: 2_000 })
     assert.deepEqual(await harness.dispatcher.binding('quick')({}), { ok: true })
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.deepEqual(harness.dispatcher.stalledCalls(), [])
   })
 })
@@ -335,7 +346,7 @@ describe('NestedDispatcher settle order', () => {
       settled.push('quick')
     })
     await Promise.all([slow, quick])
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.deepEqual(settled, ['quick', 'slow'], 'each call resolves when it settles')
     const logged = harness.appends
       .filter(record => record.type === 'tool/ptc-dispatch')
@@ -360,13 +371,13 @@ describe('resolveDrainGraceMs', () => {
 describe('NestedDispatcher drain bounds', () => {
   it('returns at the deadline plus grace when a tool ignores its signal', async () => {
     const harness = await harnessFor([stuckTool()], { subCallTimeoutMs: 20 })
-    await assert.rejects(harness.dispatcher.binding('stuck')({}), (error: unknown) => {
+    await holdLoopOpen(assert.rejects(harness.dispatcher.binding('stuck')({}), (error: unknown) => {
       assert.ok(error instanceof ToolCallFailure)
       assert.equal(error.message, '[TOOL_TIMEOUT] stuck: exceeded 20ms')
       return true
-    })
+    }))
     const started = Date.now()
-    await harness.dispatcher.drain()
+    await drain(harness)
     const waited = Date.now() - started
     assert.ok(waited < DRAIN_GRACE_MS + 400, `drain returned after ${waited}ms, inside the grace window`)
     assert.deepEqual(harness.dispatcher.stalledCalls(), ['stuck exceeded 20ms'])
@@ -378,7 +389,7 @@ describe('NestedDispatcher drain bounds', () => {
     const pending = harness.dispatcher.binding('stuck')({}).catch((error: unknown) => error)
     await delay(20)
     const started = Date.now()
-    await harness.dispatcher.drain()
+    await drain(harness)
     const waited = Date.now() - started
     assert.ok(waited < DRAIN_GRACE_MS + 400, `drain returned after ${waited}ms, inside the grace window`)
     const abandoned = await pending
@@ -397,7 +408,7 @@ describe('NestedDispatcher drain bounds', () => {
     const harness = await harnessFor([stuckTool()], { subCallTimeoutMs: null })
     const pending = harness.dispatcher.binding('stuck')({}).catch((error: unknown) => error)
     await delay(20)
-    await harness.dispatcher.drain()
+    await drain(harness)
     const recorded = harness.appends.length
     await delay(60)
     assert.equal(harness.appends.length, recorded, 'a late settlement never appends after the program ends')
@@ -413,7 +424,7 @@ describe('NestedDispatcher drain bounds', () => {
     assert.equal((records[0]?.data as { isError: boolean }).isError, true)
     assert.deepEqual(harness.dispatcher.abandonedCalls(), ['stuck'])
     const started = Date.now()
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.ok(Date.now() - started < DRAIN_GRACE_MS, 'an expired program window leaves no grace to spend')
   })
 
@@ -434,7 +445,7 @@ describe('NestedDispatcher drain bounds', () => {
     assert.ok(settled instanceof ToolCallFailure, 'the program still receives the pipeline outcome, not a synthetic one')
     assert.match(settled.message, /aborted/iu)
     await assert.rejects(harness.dispatcher.binding('slow')({}), /no further tool calls are accepted/u)
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.equal(harness.appends.filter(record => record.type === 'tool/ptc-dispatch').length, 1, 'the settlement never appends a second record')
   })
 })
@@ -446,7 +457,7 @@ describe('NestedDispatcher abandoned records', () => {
     void harness.dispatcher.binding('b')({}).catch(() => {})
     void harness.dispatcher.binding('c')({}).catch(() => {})
     await delay(10)
-    await harness.dispatcher.drain()
+    await drain(harness)
     const starts = harness.appends.filter(record => record.type === 'tool/ptc-dispatch-start')
     assert.deepEqual(starts.map(record => (record.data as { name: string }).name), ['a'], 'only the first serial call ever started')
     const records = harness.appends.filter(record => record.type === 'tool/ptc-dispatch')
@@ -466,7 +477,7 @@ describe('NestedDispatcher abandoned records', () => {
     const started = Date.now()
     assert.deepEqual(await harness.dispatcher.binding('quick')({}), { ok: true })
     await delay(10)
-    await harness.dispatcher.drain()
+    await drain(harness)
     const waited = Date.now() - started
     assert.equal(harness.appends.filter(record => record.type === 'tool/ptc-dispatch').length, 1, 'the settled call keeps its record')
     assert.ok(waited < 500, `drain returned after ${waited}ms instead of waiting for the 600ms listener`)
@@ -481,7 +492,7 @@ describe('NestedDispatcher abandoned records', () => {
     await delay(20)
     controller.abort()
     const started = Date.now()
-    await harness.dispatcher.drain()
+    await drain(harness)
     const waited = Date.now() - started
     assert.ok(waited < DRAIN_GRACE_MS / 2, `drain returned after ${waited}ms without spending the grace`)
     assert.equal(harness.appends.filter(record => record.type === 'tool/ptc-dispatch').length, 1)
@@ -495,7 +506,7 @@ describe('NestedDispatcher abandoned records', () => {
     wrapWaterfall(harness.ctx, 'tools/pre-execute', 400)
     void harness.dispatcher.binding('mutating')({}).catch(() => {})
     await delay(10)
-    await harness.dispatcher.drain()
+    await drain(harness)
     assert.equal(executions, 0, 'the abandoned call never enters its body')
     const records = harness.appends.filter(record => record.type === 'tool/ptc-dispatch')
     assert.equal(records.length, 1)
@@ -516,7 +527,7 @@ describe('NestedDispatcher record durability', () => {
       accept(type, data)
     }
     assert.deepEqual(await harness.dispatcher.binding('echo')({ text: 'hi' }), { text: 'hi' })
-    await harness.dispatcher.drain()
+    await drain(harness)
     const records = harness.appends.filter(record => record.type === 'tool/ptc-dispatch')
     assert.equal(records.length, 1, 'a rejected payload never drops the record')
     const data = records[0]?.data as { name: string; isError: boolean; arguments?: unknown; content: unknown }
