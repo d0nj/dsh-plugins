@@ -1,0 +1,12 @@
+# [@d0nj/dsh-codemode-v0.2.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.1.3...@d0nj/dsh-codemode@0.2.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **codemode:** hold the loop open for the program-run waits too ([8c315b6](https://github.com/d0nj/dsh-plugins/commit/8c315b6fae72e4ad56ef2214eb958b881c5fb2e2))
+* **codemode:** keep the test process alive during bounded waits ([43a66c4](https://github.com/d0nj/dsh-plugins/commit/43a66c4013822b824014d47684337bb6e3c7e242))
+
+
+### Features
+
+* **codemode:** make every bound tool findable without naming it ([38f5db9](https://github.com/d0nj/dsh-plugins/commit/38f5db986eea4f6198a3ef4b581a2d417fdd6bc9))
