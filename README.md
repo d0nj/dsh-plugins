@@ -35,7 +35,7 @@ pnpm check            # syntax-check the emitted entry points
 pnpm clean            # remove dist/ and dist-test/
 ```
 
-`pnpm build` is what produces the files a profile loads. Turbo caches it, so a change to one package rebuilds only that package and its dependents.
+`pnpm build` produces the `dist/` a locally linked profile loads. Turbo caches it, so a change to one package rebuilds only that package and its dependents.
 
 ## Adding a plugin
 
