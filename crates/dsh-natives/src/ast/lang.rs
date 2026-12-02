@@ -18,10 +18,6 @@ impl Native {
     pub fn get_language(&self) -> TSLanguage {
         self.ts.clone()
     }
-
-    pub fn id_for(&self, kind: &str) -> u16 {
-        self.ts.id_for_node_kind(kind, true)
-    }
 }
 
 impl Language for Native {
@@ -57,10 +53,8 @@ impl LanguageExt for Native {
 
 pub struct LangSpec {
     pub id: &'static str,
-    pub label: &'static str,
     pub extensions: &'static [&'static str],
     pub expando: char,
-    pub root_kind: &'static str,
     language: fn() -> TSLanguage,
 }
 
@@ -71,47 +65,45 @@ impl LangSpec {
 }
 
 macro_rules! lang {
-    ($id:literal, $label:literal, $expando:literal, $root:literal, [$($ext:literal),*], $ctor:expr) => {
+    ($id:literal, $expando:literal, [$($ext:literal),*], $ctor:expr) => {
         LangSpec {
             id: $id,
-            label: $label,
             extensions: &[$($ext),*],
             expando: $expando,
-            root_kind: $root,
             language: $ctor,
         }
     };
 }
 
 pub static LANGUAGES: &[LangSpec] = &[
-    lang!("typescript", "TypeScript", '$', "program", ["ts", "mts", "cts"], || {
+    lang!("typescript", '$', ["ts", "mts", "cts"], || {
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
     }),
-    lang!("tsx", "TSX", '$', "program", ["tsx"], || {
+    lang!("tsx", '$', ["tsx"], || {
         tree_sitter_typescript::LANGUAGE_TSX.into()
     }),
-    lang!("javascript", "JavaScript", '$', "program", ["js", "mjs", "cjs", "jsx"], || {
+    lang!("javascript", '$', ["js", "mjs", "cjs", "jsx"], || {
         tree_sitter_javascript::LANGUAGE.into()
     }),
-    lang!("json", "JSON", '$', "document", ["json", "jsonc"], || {
+    lang!("json", '$', ["json", "jsonc"], || {
         tree_sitter_json::LANGUAGE.into()
     }),
-    lang!("rust", "Rust", 'µ', "source_file", ["rs"], || {
+    lang!("rust", 'µ', ["rs"], || {
         tree_sitter_rust::LANGUAGE.into()
     }),
-    lang!("python", "Python", 'µ', "module", ["py", "pyi"], || {
+    lang!("python", 'µ', ["py", "pyi"], || {
         tree_sitter_python::LANGUAGE.into()
     }),
-    lang!("bash", "Bash", '$', "program", ["sh", "bash", "zsh"], || {
+    lang!("bash", '$', ["sh", "bash", "zsh"], || {
         tree_sitter_bash::LANGUAGE.into()
     }),
-    lang!("markdown", "Markdown", '$', "document", ["md", "markdown"], || {
+    lang!("markdown", '$', ["md", "markdown"], || {
         tree_sitter_md::LANGUAGE.into()
     }),
-    lang!("yaml", "YAML", '$', "stream", ["yaml", "yml"], || {
+    lang!("yaml", '$', ["yaml", "yml"], || {
         tree_sitter_yaml::LANGUAGE.into()
     }),
-    lang!("go", "Go", 'µ', "source_file", ["go"], || {
+    lang!("go", 'µ', ["go"], || {
         tree_sitter_go::LANGUAGE.into()
     }),
 ];

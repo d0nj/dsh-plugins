@@ -109,57 +109,68 @@ fn compile_pattern(pattern: &str, spec: &'static LangSpec) -> Result<Pattern> {
         .map_err(|error| Error::new(Status::InvalidArg, format!("pattern rejected: {error}")))
 }
 
-fn collect_matches(
-    text: &str,
+struct Collect<'a> {
+    text: &'a str,
     spec: &'static LangSpec,
-    pattern: &Pattern,
-    names: &[String],
-    path: &str,
+    pattern: &'a Pattern,
+    names: &'a [String],
+    path: &'a str,
     offset: usize,
     limit: usize,
-    out: &mut Vec<AstMatch>,
-    seen: &mut u32,
-) -> Result<bool> {
-    let doc = StrDoc::try_new(text, spec.native()).or_else(|_| {
-        let padded = format!("{text}\n");
-        StrDoc::try_new(padded.as_str(), spec.native())
-    })
-    .map_err(|error| Error::new(Status::GenericFailure, format!("parse failed: {error}")))?;
-    let ast = AstGrep::doc(doc);
-    for matched in ast.root().find_all(pattern) {
-        *seen = seen.saturating_add(1);
-        let index = (*seen - 1) as usize;
-        if index < offset || out.len() >= limit {
-            continue;
-        }
-        let start = matched.start_pos();
-        let end = matched.end_pos();
-        let range = matched.range();
-        let mut meta: Vec<AstMetaVariable> = Vec::new();
-        for name in names {
-            if let Some(node) = matched.get_env().get_match(name) {
-                meta.push(AstMetaVariable {
-                    name: name.clone(),
-                    text: text::first_line_preview(node.text().as_ref(), META_PREVIEW_CHARS),
-                });
+}
+
+impl Collect<'_> {
+    fn run(self, out: &mut Vec<AstMatch>, seen: &mut u32) -> Result<()> {
+        let Collect {
+            text,
+            spec,
+            pattern,
+            names,
+            path,
+            offset,
+            limit,
+        } = self;
+        let doc = StrDoc::try_new(text, spec.native()).or_else(|_| {
+            let padded = format!("{text}\n");
+            StrDoc::try_new(padded.as_str(), spec.native())
+        })
+        .map_err(|error| Error::new(Status::GenericFailure, format!("parse failed: {error}")))?;
+        let ast = AstGrep::doc(doc);
+        for matched in ast.root().find_all(pattern) {
+            *seen = seen.saturating_add(1);
+            let index = (*seen - 1) as usize;
+            if index < offset || out.len() >= limit {
+                continue;
             }
+            let start = matched.start_pos();
+            let end = matched.end_pos();
+            let range = matched.range();
+            let mut meta: Vec<AstMetaVariable> = Vec::new();
+            for name in names {
+                if let Some(node) = matched.get_env().get_match(name) {
+                    meta.push(AstMetaVariable {
+                        name: name.clone(),
+                        text: text::first_line_preview(node.text().as_ref(), META_PREVIEW_CHARS),
+                    });
+                }
+            }
+            let start_line = (start.line() + 1) as u32;
+            let end_line = (end.line() + 1) as u32;
+            out.push(AstMatch {
+                path: path.to_string(),
+                text: text::first_line_preview(matched.text().as_ref(), MATCH_PREVIEW_CHARS),
+                start_line,
+                start_column: (start.byte_point().1 + 1) as u32,
+                end_line,
+                end_column: (end.byte_point().1 + 1) as u32,
+                span_lines: end_line.saturating_sub(start_line) + 1,
+                byte_start: range.start as u32,
+                byte_end: range.end as u32,
+                meta,
+            });
         }
-        let start_line = (start.line() + 1) as u32;
-        let end_line = (end.line() + 1) as u32;
-        out.push(AstMatch {
-            path: path.to_string(),
-            text: text::first_line_preview(matched.text().as_ref(), MATCH_PREVIEW_CHARS),
-            start_line,
-            start_column: (start.byte_point().1 + 1) as u32,
-            end_line,
-            end_column: (end.byte_point().1 + 1) as u32,
-            span_lines: end_line.saturating_sub(start_line) + 1,
-            byte_start: range.start as u32,
-            byte_end: range.end as u32,
-            meta,
-        });
+        Ok(())
     }
-    Ok(true)
 }
 
 pub(crate) fn run(req: &AstGrepRequest, cancel: &AtomicBool) -> Result<AstGrepResponse> {
@@ -268,17 +279,16 @@ pub(crate) fn run(req: &AstGrepRequest, cancel: &AtomicBool) -> Result<AstGrepRe
         }
         let before = matches.len();
         let mut seen: u32 = 0;
-        collect_matches(
-            &text,
+        Collect {
+            text: &text,
             spec,
-            patterns.get(spec.id).expect("pattern compiled above"),
-            &names,
-            &display,
-            offset.saturating_sub(total as usize),
+            pattern: patterns.get(spec.id).expect("pattern compiled above"),
+            names: &names,
+            path: &display,
+            offset: offset.saturating_sub(total as usize),
             limit,
-            &mut matches,
-            &mut seen,
-        )?;
+        }
+        .run(&mut matches, &mut seen)?;
         total = total.saturating_add(seen);
         if matches.len() > before {
             files_with_matches = files_with_matches.saturating_add(1);
