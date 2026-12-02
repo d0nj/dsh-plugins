@@ -2,7 +2,7 @@
 
 A collection of [Cordis](https://cordis.js.org) bundles for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), managed as a Turborepo monorepo.
 
-Each package is a `dsh` bundle: it declares `dsh.bundle.patch` in its `package.json`, and installing it adds rows to a profile. The Harness loads built JavaScript from `dist/`, so the TypeScript here is compiled before installation.
+Each package is a `dsh` bundle: it declares `dsh.bundle.patch` in its `package.json`, and installing it adds rows to a profile. The Harness loads compiled JavaScript from `dist/`, which the published tarballs ship.
 
 ## Packages
 
@@ -46,20 +46,8 @@ pnpm clean            # remove dist/ and dist-test/
 
 ## Installing a plugin into a profile
 
-Install the published packages from npm: add them to the profile's `dependencies` and to
-`dsh.profile.bundles` in `~/.dsh/profiles/<profile>/package.json`, run `pnpm install` in the profile
-directory, and restart the Harness. Nothing is built on the installing machine, including
-`@d0nj/dsh-native-tools`, whose tarball ships prebuilt addons. See [`INSTALL.md`](INSTALL.md) for the
-full walkthrough and for the contributor-only build steps.
+Install from npm: add the package to the profile's `dependencies` and to `dsh.profile.bundles`, run `pnpm install` in the profile directory, and restart the Harness. Nothing is built. See [`INSTALL.md`](INSTALL.md).
 
 ## Releasing
 
-Merge to `main`; the commit messages decide the release. [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs [`scripts/release.mjs`](scripts/release.mjs), which runs [semantic-release](https://semantic-release.gitbook.io/semantic-release/) once per package. Commits are attributed by the files they touched, each package versions independently from its own `<package>@<version>` tag, and the release is published to npm and opened on GitHub. Never edit a version by hand.
-
-- `fix(...)` releases a patch, `feat(...)` a minor, and a `BREAKING CHANGE:` footer a major.
-- Scope the commit to the package it changes (`feat(ui-custom): ...`); a commit touching several packages releases each of them.
-- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot go live on that alone — npm stages its first version and a maintainer approves it once with 2FA; [`INSTALL.md`](INSTALL.md#maintainer-only-the-first-d0njdsh-native-tools-publish) holds the commands. Every later release publishes straight through.
-
-
-- Keep the workflow filename `publish.yml`: npm trusted publishers are configured against it.
-- A push that only touches root files (docs, CI, this driver) releases nothing. Run `pnpm release:dry` with a `GITHUB_TOKEN` to preview what a push would release.
+A merge to `main` releases every package the commits change, versioned by Conventional Commits from per-package `<name>@<version>` tags. See [`RELEASING.md`](RELEASING.md).

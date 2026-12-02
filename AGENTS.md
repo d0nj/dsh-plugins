@@ -138,9 +138,17 @@ Turbo caching:
 - Harness peers follow the runtime line (`@deepseek-ai/cordis ~4.1.0`, `schemastery ~3.19.0`, `dsh-* ^0.2.2-rc.5`) and are **duplicated into `devDependencies`** so `pnpm install` supplies real types. Keep both lists identical. Keep each `dsh-*` range inside the running Harness minor line: the Host skips any bundle whose declared `dsh-*` peers do not satisfy its own version, so an exact pin silently disables every plugin on the next Harness release.
 - No runtime third-party dependencies: Node globals (`fetch`, `URL`, `AbortSignal`) only.
 - Secrets live in the dsh credential store, never files. `.gitignore` fuses two patterns into one token (`.env.local*.tgz`), so `*.tgz` and `.env.local` are *not* ignored.
-- Release: merging to `main` releases, driven by Conventional Commits. `publish.yml` runs `scripts/release.mjs`, which runs semantic-release per package with `semantic-release-monorepo`: only commits touching a package's files count, versions come from each package's `<name>@<version>` tags, and the GitHub release plus npm upload follow. Never bump a version by hand.
-- Tag format is `<name>@<version>` for every package, and the workflow filename `publish.yml` is the trusted publisher registered on npm, so do not rename it.
-- A package that does not exist on npm cannot be created through OIDC trusted publishing: its first version is published manually once, then the bot takes over. There is no `NPM_TOKEN` secret. semantic-release starts a package at `1.0.0` when no tag exists, so backfill a `<name>@<version>` tag when a published version predates the bot.
+
+## Releasing
+
+`RELEASING.md` is the procedure; these are the invariants an agent must not break.
+
+- Never edit a version by hand: Conventional Commits decide it, and each package versions from its own `<name>@<version>` tag.
+- Keep the workflow filename `publish.yml`; it is the trusted publisher registered on npm.
+- npm auth is OIDC trusted publishing, with no `NPM_TOKEN` secret. A package missing from the registry needs one first publish (a staged approval or a manual publish plus its tag).
+- The native tarball carries exactly one addon per packed platform (linux-x64, darwin-arm64, win32-x64); linux-arm64 ships as a GitHub release asset only. `publish.yml` asserts all three before Release, so do not skip or weaken that step.
+- Each package keeps its own generated `CHANGELOG.md`; never edit it by hand, and never disable the changelog or git plugin in [`release.config.mjs`](release.config.mjs).
+- `build:native` and `test` declare `DSH_NATIVE_WASM` in turbo `env` and `RUSTUP_HOME` in `passThroughEnv`; strict env mode drops undeclared variables, so removing either breaks the addon build.
 
 ## Testing & QA
 
