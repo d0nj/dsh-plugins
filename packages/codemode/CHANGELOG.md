@@ -1,3 +1,10 @@
+# [@d0nj/dsh-codemode-v0.3.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.2.0...@d0nj/dsh-codemode@0.3.0) (2026-12-02)
+
+
+### Features
+
+* **codemode:** route every capability tool through run_code by default ([e746e2d](https://github.com/d0nj/dsh-plugins/commit/e746e2d58409940cfec935150ec0346f2b01ee9e))
+
 # [@d0nj/dsh-codemode-v0.2.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.1.3...@d0nj/dsh-codemode@0.2.0) (2026-12-02)
 
 
