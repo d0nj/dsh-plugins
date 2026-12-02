@@ -168,7 +168,9 @@ pnpm build
 pnpm build:native
 npm publish --access public
 cd ../..
-git commit --all --message "chore(native-tools): set 1.0.0 for the manual first publish"
+git add packages/native-tools/package.json
+git commit --message "chore(native-tools): set 1.0.0 for the manual first publish"
+git tag @d0nj/dsh-native-tools@1.0.0
 git push origin main @d0nj/dsh-native-tools@1.0.0
 ```
 
