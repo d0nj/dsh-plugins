@@ -10,8 +10,9 @@ import type { PtcRuntimePort } from './ptc.js'
 const RUN_CODE_PREAMBLE = [
   'Run one TypeScript program that composes the tools of this agent.',
   'Takes `code`, the program body, and `description`, a short summary shown to the user.',
-  'Call bound tools as `await tools.name(args)`, discover ones the catalog index only names with `await catalog.search({ query })`,',
-  'and return the value you need. `console.log` output comes back in `logs`.',
+  'Call bound tools as `await tools.name(args)`, then return the value you need.',
+  'Find a tool by what it does with `await catalog.search({ query })`: it matches tool names, descriptions, argument names and argument docs, and it reaches anything this prompt leaves out.',
+  '`console.log` output comes back in `logs`.',
 ].join(' ')
 
 function executionClause(retainsState: boolean | undefined): string {

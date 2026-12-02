@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codemode",
-    "description": "Runs tool calls as one TypeScript program: a byte-budgeted capability index with argument docs, full signatures for pinned tools, and the tools you choose stay directly callable."
+    "description": "Runs tool calls as one TypeScript program: inlines tool signatures and argument docs as the mode and the byte budget allow, keeps a searchable catalog for anything left out, and leaves the interaction tools directly callable."
   }
 }

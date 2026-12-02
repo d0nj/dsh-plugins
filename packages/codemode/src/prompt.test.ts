@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import { buildCatalog } from './catalog.js'
 import type { CatalogEntry, CatalogTool } from './catalog.js'
+import { Config, resolveSettings } from './config.js'
 import type { CatalogMode } from './config.js'
 import { TOOL_FAILURE_CODES } from './dispatch.js'
 import { ONLY_INSTRUCTION, callRules, describeCensus, directInstruction, renderCatalog, renderSections } from './prompt.js'
@@ -44,6 +45,10 @@ function elisionMarker(text: string): string {
 
 function omittedCount(text: string): number {
   return Number(/(\d+) tools? omitted by the maxInlineBytes budget/.exec(text)?.[1] ?? Number.NaN)
+}
+
+function indexLineBytes(entry: CatalogEntry): number {
+  return Buffer.byteLength(`- ${entry.indexSignature} — ${entry.summary}`, 'utf8')
 }
 
 function bodyBytes(text: string, census: string): number {
@@ -103,7 +108,7 @@ describe('renderCatalog', () => {
   it('keeps the census, the direct blocks, and the pinned signatures', () => {
     const text = renderCatalog(ENTRIES, 'hybrid', 24_000)
     assert.match(text, /^3 tools bound\./)
-    assert.match(text, /### Directly callable\n\nCall these as normal tool calls, not from inside a program\.\n\ngamma\(\) => JsonValue\nGamma tool\./)
+    assert.match(text, /### Directly callable\n\nThese stay available as normal tool calls and are also reachable from inside a program, subject to each tool's own caller rules\.\n\ngamma\(\) => JsonValue\nGamma tool\./)
     assert.match(text, /### Pinned signatures\n\nbeta\(b\?: number\) => JsonValue\nBeta tool\./)
     assert.ok(text.indexOf('### Directly callable') < text.indexOf('### Pinned signatures'))
     assert.ok(text.indexOf('### Pinned signatures') < text.indexOf('### Catalog'))
@@ -220,6 +225,34 @@ describe('renderCatalog', () => {
   })
 })
 
+describe('renderSections with the all preset', () => {
+  it('inlines every bound tool with its description', () => {
+    const settings = resolveSettings(Config({ preset: 'all' }), { warn: () => {} })
+    const entries = buildCatalog(fixtureTools(40), { pinned: settings.pinned, direct: settings.direct, exclude: settings.exclude })
+    const text = renderSections(entries, settings.mode, settings.maxInlineBytes, {})
+    assert.match(text, /### Full signatures/)
+    assert.doesNotMatch(text, /### Catalog/)
+    assert.doesNotMatch(text, /### Directly callable/)
+    assert.match(text, /Every tool this program can call is listed below/)
+    assert.equal(entries.length, 40)
+    for (const entry of entries) {
+      assert.equal(text.split(entry.detail).length - 1, 1, `${entry.name} is inlined once with its description`)
+    }
+  })
+
+  it('drops the detail sections wholesale under the reserve guard', () => {
+    const entries = buildCatalog(fixtureTools(200), { pinned: [], direct: ['fs_read_0'], exclude: [] })
+    const instruction = directInstruction(['fs_read_0'])
+    const text = renderSections(entries, 'full', 24_000, {})
+    assert.doesNotMatch(text, /### Full signatures/)
+    assert.doesNotMatch(text, /### Directly callable/)
+    assert.match(text, /### Catalog/)
+    assert.match(text, /omitted by the maxInlineBytes budget/)
+    assert.match(instruction, /Call `fs_read_0` directly/)
+    assert.doesNotMatch(instruction, /below/)
+  })
+})
+
 describe('renderSections', () => {
   it('prefixes the program rules and the catalog', () => {
     const text = renderSections(ENTRIES, 'hybrid', 24_000, {})
@@ -271,6 +304,32 @@ describe('renderSections', () => {
     assert.doesNotMatch(text, /listed below/)
     assert.doesNotMatch(text, /### Catalog/)
     assert.match(text, /Search-only mode: signatures are not inlined\./)
+  })
+
+  it('keeps the instruction free of a section that search mode does not render', () => {
+    const entries = buildCatalog(TOOLS, { pinned: [], direct: ['gamma'], exclude: [] })
+    const instruction = directInstruction(['gamma'])
+    const text = renderSections(entries, 'search', 24_000, {})
+    assert.match(instruction, /Call `gamma` directly/)
+    assert.doesNotMatch(instruction, /below/)
+    assert.doesNotMatch(text, /### Directly callable/)
+    assert.match(text, /Search-only mode/)
+  })
+
+  it('uses the singular when exactly one tool is omitted', () => {
+    const ordered = [
+      ...ENTRIES.filter(entry => entry.direct),
+      ...ENTRIES.filter(entry => entry.pinned && !entry.direct),
+      ...ENTRIES.filter(entry => !entry.direct && !entry.pinned),
+    ]
+    const first = ordered[0]
+    const second = ordered[1]
+    assert.ok(first !== undefined && second !== undefined)
+    const budget = Buffer.byteLength('### Catalog', 'utf8') + 4 + indexLineBytes(first) + 1 + indexLineBytes(second)
+    const text = renderSections(ENTRIES, 'full', budget, {})
+    assert.equal(omittedCount(text), 1)
+    assert.match(text, /the other 1 was omitted by the `maxInlineBytes` budget, and `catalog\.search` finds it\./)
+    assert.doesNotMatch(text, /were omitted/)
   })
 
   it('scopes the exclusion sentence to the tools that are actually unreachable', () => {
@@ -354,10 +413,11 @@ describe('callRules', () => {
 })
 
 describe('directInstruction', () => {
-  it('names the tools that stay direct', () => {
+  it('names the bound direct tools without pointing at a section', () => {
     const text = directInstruction(['skill', 'ask_user_question'])
     assert.ok(text.startsWith(ONLY_INSTRUCTION))
     assert.match(text, /Call `skill`, `ask_user_question` directly/)
+    assert.doesNotMatch(text, /below/)
   })
 
   it('states the bare transport rule without direct tools', () => {

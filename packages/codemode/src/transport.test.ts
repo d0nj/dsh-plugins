@@ -8,6 +8,7 @@ import ToolsService, { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { Config, programConfig, resolveSettings } from './config.js'
+import type { PluginConfig } from './config.js'
 import type { PtcProgramFormat, PtcRunRequest, PtcRunResult, PtcRunSpec, PtcRuntimePort } from './ptc.js'
 import { RUN_CODE_DESCRIPTION, codeParameterDescription, createRunCodeTransport, runCodeDescription } from './transport.js'
 
@@ -36,13 +37,13 @@ class FakeRuntime implements PtcRuntimePort {
   }
 }
 
-async function transport(runtime: PtcRuntimePort) {
+async function transport(runtime: PtcRuntimePort, overrides: Partial<PluginConfig> = {}) {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
   const definition = createRunCodeTransport({
     ctx,
-    config: programConfig(resolveSettings(Config({}), { warn: () => {} })),
+    config: programConfig(resolveSettings(Config(overrides), { warn: () => {} })),
     runtime,
     pipeline: new ToolExecutionPipeline(ctx),
     log: () => {},
@@ -73,6 +74,13 @@ describe('runCodeDescription', () => {
     const description = runCodeDescription(new FakeRuntime('', 'function-body', true))
     assert.match(description, /The program resumes the agent's persistent session\.$/u)
     assert.doesNotMatch(description, /isolated Node process/u)
+  })
+
+  it('teaches catalog.search by content without claiming an index', () => {
+    assert.match(RUN_CODE_DESCRIPTION, /`await catalog\.search\(\{ query \}\)`/)
+    assert.match(RUN_CODE_DESCRIPTION, /it matches tool names, descriptions, argument names and argument docs/)
+    assert.match(RUN_CODE_DESCRIPTION, /it reaches anything this prompt leaves out/)
+    assert.doesNotMatch(RUN_CODE_DESCRIPTION, /index/)
   })
 })
 
@@ -121,6 +129,13 @@ describe('createRunCodeTransport', () => {
     const { definition } = await transport(new FakeRuntime(''))
     assert.equal(definition.description, RUN_CODE_DESCRIPTION)
     assert.match(definition.description, /`console\.log` output comes back in `logs`/)
+  })
+
+  it('keeps one catalog sentence for the all-in default and a search-mode profile', async () => {
+    const allIn = await transport(new FakeRuntime(''), { preset: 'all' })
+    const searchOnly = await transport(new FakeRuntime(''), { preset: 'balanced', mode: 'search' })
+    assert.equal(allIn.definition.description, RUN_CODE_DESCRIPTION)
+    assert.equal(searchOnly.definition.description, RUN_CODE_DESCRIPTION)
   })
 
   it('exposes the retaining process model on the definition', async () => {

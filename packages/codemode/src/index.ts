@@ -14,7 +14,7 @@ export type { PluginConfig }
 
 export function apply(ctx: Context, config: Partial<PluginConfig>): (() => Promise<void>) | void {
   const logger = ctx.logger(name)
-  const settings = resolveSettings(Config(config), { warn: message => logger.warn(message) })
+  const settings = resolveSettings(Config(config), { warn: message => logger.warn(message) }, config)
   const runtime = readPtcRuntime(ctx)
   if (runtime === undefined) {
     logger.warn('no ptcRuntime service is mounted; keeping the current tool executor')

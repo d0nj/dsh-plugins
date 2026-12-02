@@ -82,4 +82,4 @@
           - id: codemode
             name: '@d0nj/dsh-codemode'
             config:
-              mode: hybrid
+              preset: all

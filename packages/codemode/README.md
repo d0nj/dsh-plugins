@@ -15,7 +15,7 @@ This plugin keeps the runtime and the pipeline but changes the parts that cost t
 
 | | shipped PTC | this plugin |
 |---|---|---|
-| Prompt cost | every signature inlined | `hybrid` (default) keeps a capability index with per-argument docs, plus full blocks for direct and pinned tools |
+| Prompt cost | every signature inlined, all-or-nothing | `preset: all` (shipped) inlines every bound tool the byte budget allows; `preset: balanced` trades detail for a capability index |
 | Tool policy | all-or-nothing | `direct` names stay model-visible tools; `exclude` names leave programs |
 | Program globals | `tools` | `tools` and `catalog` |
 | Nested-call log | `tool/ptc-dispatch*` | same events, same payloads |
@@ -34,17 +34,31 @@ Then add the bundle to the profile's `package.json` so its patch applies:
 }
 ```
 
-The bundle patch inserts one `preset-codemode` row configured with `mode: hybrid`. Select the **Codemode** preset for a new session; existing sessions keep the revision they started with.
+The bundle patch inserts one `preset-codemode` row configured with `preset: all`. Select the **Codemode** preset for a new session; existing sessions keep the revision they started with.
+
+## Presets
+
+| id | routing | rendering |
+|---|---|---|
+| `all` | every capability tool runs inside `run_code`; the interaction tools stay directly callable | `full`: detail blocks while the byte budget can still index the tools that follow each one — signature, capability text, argument docs — then index lines for the rest |
+| `balanced` | `direct` and `pinned` as you configure them | `hybrid`: detail blocks for direct and pinned tools while the budget allows, index lines for everything else |
+
+All-in means the bound catalog is inlined while the byte budget allows, so the model starts with every signature the budget can host; `catalog.search` remains the route to anything left out. Revert with `preset: balanced`.
+
+`ask_user_question`, `skill`, `subagent` and `subagent_fork` stay directly callable, and they are also reachable from inside a program: the executor rejects only a top-level call that names neither `run_code` nor a tool in `direct`, so a program can `await tools.subagent(...)`. `ask_user_question` adds the ask-user package's own caller rule, which rejects a caller that is not the live root agent or whose agent has subagent origin — not a program.
+
+The cost is the catalog itself: a bound tool inlined with its argument docs costs prompt bytes, so the prompt grows with the profile. `src/prompt.test.ts` pins the all-in case: a 40-tool catalog at the default `maxInlineBytes` renders a detail block per tool, no catalog section, and a completeness claim. Past that, the budget is a cliff, not a gradient: entries are taken in priority order and a detail block is granted only while the tools after it can still be indexed, so the detail sections shrink tool by tool, and a tool can be omitted outright while a later one keeps its detail block; the prompt counts every omission, and `catalog.search` can still find the tool.
 
 ## Configuration
 
 | key | default | meaning |
 |---|---|---|
-| `mode` | `hybrid` | `hybrid` inlines blocks for direct and pinned tools plus a capability index for everything else, `full` inlines a block per tool while the budget allows and indexes the rest, `search` inlines none and is search-only |
+| `preset` | `balanced` | `balanced` keeps your `mode`, `direct` and `pinned`; `all` overrides them with the routing above and warns once per key you set whose value differs from the preset's |
+| `mode` | `hybrid` | `hybrid` renders detail blocks for direct and pinned tools while the budget can still index the tools that follow, plus a capability index for everything else; `full` renders a detail block per tool while the reserve allows and indexes the rest; `search` inlines none and is search-only |
 | `pinned` | `[]` | tool names whose full signature is inlined first; under budget pressure a pinned entry is demoted to an index line |
-| `direct` | `["ask_user_question", "skill", "subagent", "subagent_fork"]` | tools that stay directly callable |
+| `direct` | `["ask_user_question", "skill", "subagent", "subagent_fork"]` | tools that stay directly callable; programs can also call them |
 | `exclude` | `[]` | tools programs may not call |
-| `maxInlineBytes` | `24000` | UTF-8 byte budget shared by detail blocks and index lines; tools that do not fit are omitted and counted in the prompt |
+| `maxInlineBytes` | `24000` | UTF-8 byte budget shared by detail blocks and index lines; a tool that cannot fit even as an index line is omitted and counted in the prompt |
 | `maxResultChars` | `50000` | rendered result budget |
 | `maxProgramChars` | `65536` | program size limit, checked before the runtime starts |
 | `timeoutMs` | `120000` | program timeout forwarded to the runtime |
@@ -56,15 +70,15 @@ The bundle patch inserts one `preset-codemode` row configured with `mode: hybrid
 
 Every mode opens with a census line: the total, then one bucket per MCP server (`mcp__<server>__<tool>`, where the server name may contain underscores), then every other tool in a final `other tools` count — `43 tools bound; MCP servers: github (3), context7 (2); other tools: 38.` With no MCP server bound it states the total alone: `43 tools bound.` Names inferred from underscores or dashes are not namespaces, so a verb prefix can never split the tools into buckets.
 
-- `hybrid`: `### Directly callable` when direct tools are bound, `### Pinned signatures` when pinned tools are bound, then `### Catalog` index lines shaped `- signature — capability text`.
-- `full`: the same direct blocks, then `### Full signatures` with one block per tool — signature line, the same capability text the index line uses, then one line per documented argument — and `### Catalog` for whatever the budget left as index lines.
+- `hybrid`: `### Directly callable` for direct tools that keep a detail block, `### Pinned signatures` for pinned tools that keep one, then `### Catalog` index lines shaped `- signature — capability text` for everything else; a direct or pinned tool that loses its detail block joins the catalog.
+- `full`: the same direct blocks, then `### Full signatures` with detail blocks for the tools that keep one — signature line, the same capability text the index line uses, then one line per documented argument — and `### Catalog` for whatever the budget left as index lines. Past the reserve threshold the detail sections can disappear, leaving only index lines.
 - `search`: the census only; signatures come from `catalog.search`.
 
-`full` is the verbose mode, not the cheap one: it renders one block per tool wherever the budget allows, so it costs more prompt bytes than `hybrid` for the same catalog.
+`full` is the verbose mode, not the cheap one: it prefers a detail block for every tool while the reserve allows, so a catalog that fits the budget costs more prompt bytes than `hybrid` for the same tools.
 
 Index lines carry the description a request is matched against: the first paragraph, capped at 260 characters on a sentence boundary, plus any later sentence starting with `Use this`, `Use when`, `Use for`, `Prefer`, or `Do not use`. A single first sentence is hard-capped at 400 characters and the cue tail at 200 characters beyond the paragraph cap, and a cue sentence that cannot get at least 24 characters of that tail is dropped rather than truncated, so one pathological description cannot consume the section. Each documented argument also gets a `/* first clause */` comment capped at 48 characters. The clean signature stays copy-pasteable, and detail blocks keep the multi-line argument form.
 
-`maxInlineBytes` counts UTF-8 bytes for index lines and detail blocks together, allocated in priority order: direct tools, pinned tools, then everything else. A detail block is inlined only when every remaining tool can still be indexed inside the budget, so a pinned tool under pressure falls back to its index line and capability text is never traded for argument docs. A tool that does not fit even as an index line is omitted, and the prompt states how many were omitted and that `catalog.search` will find them. The rules state completeness only when it is true: every tool listed, the listed/total count when the budget omitted some, or that search mode inlines no signatures. An exclusion sentence names only the tools that are actually unreachable.
+`maxInlineBytes` counts UTF-8 bytes for index lines and detail blocks together, allocated in priority order: direct tools, pinned tools, then everything else. Entries are walked in that order and budget is reserved for the tools after each candidate, so a detail block is granted only when those can still be indexed and a pinned tool under pressure falls back to its index line; a tool can still be dropped entirely when the budget runs out before it, and every dropped tool is counted in the omission line and remains reachable through `catalog.search`. The rules state completeness only when it is true: every tool listed, the listed/total count when the budget omitted some, or that search mode inlines no signatures. An exclusion sentence names only the tools that are actually unreachable.
 
 ## Program surface
 
@@ -91,6 +105,6 @@ Arguments and results must be lossless JSON.
 ## Limits
 
 - `per-call` runtime mode gives the program a real Node process inside the OS sandbox: codemode is not itself a confinement boundary, so the session sandbox mode is what limits file and process access.
-- Delegation (`subagent`, `subagent_fork`) stays directly callable: a program can await one, but nested calls are exclusive, so there is no fan-out from a single program.
+- Delegation (`subagent`, `subagent_fork`) stays directly callable and is also reachable from inside a program: a program can await one, or fan several out under `Promise.all` within `maxParallelSubCalls`.
 - Image results from nested tools are not attached in this version.
 - Presentation is the generic execute card; the nested tree comes from the dispatch events.

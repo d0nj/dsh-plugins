@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { Config, programConfig, resolveSettings } from './config.js'
+import { Config, INTERACTION_TOOLS, PRESETS, PRESET_IDS, isPresetId, programConfig, resolveSettings } from './config.js'
 import type { PluginConfig } from './config.js'
 import { DEFAULT_SUB_CALL_TIMEOUT_MS, resolveSubCallDeadline } from './dispatch.js'
 
-function resolve(overrides: Record<string, unknown> = {}): { settings: ReturnType<typeof resolveSettings>; warnings: string[] } {
+function resolve(config: Partial<PluginConfig> = {}): { settings: ReturnType<typeof resolveSettings>; warnings: string[] } {
   const warnings: string[] = []
-  const settings = resolveSettings(Config(overrides), { warn: message => warnings.push(message) })
+  const settings = resolveSettings(Config(config), { warn: message => warnings.push(message) }, config)
   return { settings, warnings }
 }
 
@@ -30,6 +30,120 @@ describe('Config', () => {
     // @ts-expect-error `subCallTimeoutMs` is numeric; only 0 disables the per-call deadline
     const untyped: Partial<PluginConfig> = { subCallTimeoutMs: null }
     assert.equal(resolveSettings(Config(untyped), { warn: () => {} }).subCallTimeoutMs, DEFAULT_SUB_CALL_TIMEOUT_MS)
+  })
+})
+
+describe('PRESETS', () => {
+  it('resolves balanced to the previous defaults exactly', () => {
+    const { settings, warnings } = resolve({ preset: 'balanced' })
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(settings, {
+      preset: 'balanced',
+      mode: 'hybrid',
+      pinned: [],
+      direct: ['ask_user_question', 'skill', 'subagent', 'subagent_fork'],
+      exclude: [],
+      maxInlineBytes: 24_000,
+      maxResultChars: 50_000,
+      maxProgramChars: 65_536,
+      timeoutMs: 120_000,
+      subCallTimeoutMs: 60_000,
+      maxSubCallsPerMinute: 1_024,
+      maxParallelSubCalls: 10,
+    })
+  })
+
+  it('leaves explicit routing alone under balanced', () => {
+    const { settings, warnings } = resolve({ preset: 'balanced', mode: 'search', direct: ['read'], pinned: ['grep'] })
+    assert.deepEqual(warnings, ['pinned tools are ignored in search mode: no signature is inlined.'])
+    assert.equal(settings.mode, 'search')
+    assert.deepEqual(settings.direct, ['read'])
+    assert.deepEqual(settings.pinned, ['grep'])
+  })
+
+  it('resolves all to inlined rendering, no pinned tools, and the interaction direct set', () => {
+    const { settings, warnings } = resolve({ preset: 'all' })
+    assert.deepEqual(warnings, [])
+    assert.equal(settings.mode, 'full')
+    assert.deepEqual(settings.pinned, [])
+    assert.deepEqual(settings.direct, [...INTERACTION_TOOLS])
+  })
+
+  it('warns only for keys the user supplied, not for schema-filled defaults', () => {
+    const cases: readonly { config: Partial<PluginConfig>; warnings: string[] }[] = [
+      { config: { preset: 'all' }, warnings: [] },
+      { config: { preset: 'all', mode: 'hybrid' }, warnings: ['preset "all" supersedes mode "hybrid"; the preset wins.'] },
+      { config: { preset: 'all', mode: 'full' }, warnings: [] },
+      { config: { preset: 'all', mode: 'search' }, warnings: ['preset "all" supersedes mode "search"; the preset wins.'] },
+    ]
+    for (const { config, warnings } of cases) {
+      assert.deepEqual(resolve(config).warnings, warnings, JSON.stringify(config))
+    }
+  })
+
+  it('treats schema-filled values as supplied when the raw config is omitted', () => {
+    const warnings: string[] = []
+    const settings = resolveSettings(Config({ preset: 'all' }), { warn: message => warnings.push(message) })
+    assert.equal(settings.mode, 'full')
+    assert.deepEqual(warnings, ['preset "all" supersedes mode "hybrid"; the preset wins.'])
+  })
+
+  it('warns exactly when the supplied mode differs from the preset', () => {
+    const cases = [
+      ['all', 'hybrid', ['preset "all" supersedes mode "hybrid"; the preset wins.']],
+      ['all', 'full', []],
+      ['balanced', 'hybrid', []],
+      ['balanced', 'full', []],
+    ] as const
+    for (const [preset, mode, expected] of cases) {
+      assert.deepEqual(resolve({ preset, mode }).warnings, [...expected], `${preset}/${mode}`)
+    }
+  })
+
+  it('warns once per key the all preset supersedes', () => {
+    const warnings: string[] = []
+    const settings = resolveSettings(Config({ preset: 'all', mode: 'search', direct: ['read'], pinned: ['grep'] }), { warn: message => warnings.push(message) })
+    assert.equal(settings.mode, 'full')
+    assert.deepEqual(settings.direct, [...INTERACTION_TOOLS])
+    assert.deepEqual(settings.pinned, [])
+    assert.deepEqual(warnings, [
+      'preset "all" supersedes mode "search"; the preset wins.',
+      'preset "all" supersedes direct ["read"]; the preset wins.',
+      'preset "all" supersedes pinned ["grep"]; the preset wins.',
+    ])
+  })
+
+  it('treats a reordered direct list as the default', () => {
+    const { settings, warnings } = resolve({ preset: 'all', mode: 'full', direct: ['subagent_fork', 'subagent', 'skill', 'ask_user_question'] })
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(settings.direct, [...INTERACTION_TOOLS])
+  })
+
+  it('treats a duplicated direct list as the default', () => {
+    const { settings, warnings } = resolve({ preset: 'all', mode: 'full', direct: ['subagent_fork', 'subagent_fork', 'skill', 'ask_user_question', 'subagent'] })
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(settings.direct, [...INTERACTION_TOOLS])
+  })
+
+  it('warns for direct and pinned only when their sets differ from the preset', () => {
+    const same = resolve({ preset: 'all', mode: 'full', direct: [...INTERACTION_TOOLS], pinned: [] })
+    assert.deepEqual(same.warnings, [])
+    const differs = resolve({ preset: 'all', mode: 'full', direct: ['skill'], pinned: ['grep'] })
+    assert.deepEqual(differs.warnings, [
+      'preset "all" supersedes direct ["skill"]; the preset wins.',
+      'preset "all" supersedes pinned ["grep"]; the preset wins.',
+    ])
+  })
+
+  it('rejects an unknown preset id', () => {
+    const overrides: Record<string, unknown> = { preset: 'everything' }
+    assert.throws(() => Config(overrides))
+  })
+
+  it('keeps the id list and the guard in step with the catalog', () => {
+    assert.deepEqual([...PRESET_IDS], Object.keys(PRESETS))
+    for (const id of PRESET_IDS) assert.equal(isPresetId(id), true)
+    assert.equal(isPresetId('everything'), false)
   })
 })
 

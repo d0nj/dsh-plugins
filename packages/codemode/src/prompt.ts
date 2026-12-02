@@ -12,7 +12,7 @@ export interface CatalogFacts {
 }
 
 export const ONLY_INSTRUCTION =
-  '`run_code` is the program transport: a tool call naming any other tool fails, except the directly callable tools named below. Reach every other tool from inside the program.'
+  '`run_code` is the program transport: a tool call naming any other tool fails, except the tools that are directly callable.'
 
 const NO_DIRECT_INSTRUCTION = '`run_code` is the program transport: a tool call naming any other tool fails. Reach every other tool from inside the program.'
 
@@ -20,7 +20,7 @@ const EMPTY_CATALOG = 'This program has no tools bound other than `run_code`.'
 
 const SEARCH_ONLY = 'Search-only mode: signatures are not inlined. Find a tool with `await catalog.search({ query })`, then expand its arguments with `await catalog.describe({ name })`.'
 
-const DIRECT_HEADER = '### Directly callable\n\nCall these as normal tool calls, not from inside a program.'
+const DIRECT_HEADER = '### Directly callable\n\nThese stay available as normal tool calls and are also reachable from inside a program, subject to each tool\'s own caller rules.'
 const PINNED_HEADER = '### Pinned signatures'
 const FULL_HEADER = '### Full signatures'
 const CATALOG_HEADER = '### Catalog'
@@ -34,7 +34,7 @@ const PERSISTED_STATE = 'Variables persist between calls for this agent, and the
 
 export function directInstruction(direct: readonly string[]): string {
   if (direct.length === 0) return NO_DIRECT_INSTRUCTION
-  return `${ONLY_INSTRUCTION} Call ${direct.map(name => `\`${name}\``).join(', ')} directly, as a normal tool call rather than from inside a program.`
+  return `${ONLY_INSTRUCTION} Call ${direct.map(name => `\`${name}\``).join(', ')} directly, as a normal tool call rather than from inside a program. Reach every other tool from inside the program.`
 }
 
 function describesItsOwnProcess(runtime: ProgramRuntime): boolean {
@@ -74,7 +74,10 @@ function completenessClause(facts: CatalogFacts): string | undefined {
     return `Every tool this program can call is listed below, either as a directly callable tool or as a catalog entry carrying its signature.`
   }
   const listed = facts.total - facts.omitted
-  return `${listed} of ${facts.total} tools are listed below; the other ${facts.omitted} were omitted by the \`maxInlineBytes\` budget, and \`catalog.search\` finds them.`
+  const other = facts.omitted === 1
+    ? 'the other 1 was omitted by the `maxInlineBytes` budget, and `catalog.search` finds it.'
+    : `the other ${facts.omitted} were omitted by the \`maxInlineBytes\` budget, and \`catalog.search\` finds them.`
+  return `${listed} of ${facts.total} tools are listed below; ${other}`
 }
 
 function exclusionClause(excluded: readonly string[]): string | undefined {

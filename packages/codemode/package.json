@@ -1,7 +1,7 @@
 {
   "name": "@d0nj/dsh-codemode",
   "version": "0.2.0",
-  "description": "Programmatic tool calling for DeepSeek Harness agents: one `run_code` program composes tool calls, discovers signatures on demand through a searchable catalog, and keeps chosen tools directly callable.",
+  "description": "Runs tool calls as one TypeScript program: inlines tool signatures and argument docs as the mode and the byte budget allow, keeps a searchable catalog for anything left out, and leaves the interaction tools directly callable.",
   "license": "MIT",
   "repository": {
     "type": "git",
