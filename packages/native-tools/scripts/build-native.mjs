@@ -49,22 +49,25 @@ const prefix = `dsh-natives.${process.platform}-${process.arch}`;
 const stamp = (await digest(built)).slice(0, 12);
 const target = join(outDir, `${prefix}.${stamp}.node`);
 
+const pruneStale = () => {
+  for (const name of readdirSync(outDir)) {
+    if (!name.startsWith(prefix) || !name.endsWith('.node') || name.endsWith(`${stamp}.node`)) continue;
+    const stale = join(outDir, name);
+    try {
+      rmSync(stale);
+    } catch (error) {
+      console.warn(`dsh-native-tools: could not remove ${stale}: ${error.message}`);
+    }
+  }
+};
+
 if (existsSync(target)) {
   console.log(`dsh-native-tools: ${prefix}.${stamp}.node already built`);
+  pruneStale();
   process.exit(0);
 }
 
 copyFileSync(built, target);
-
-const stale = readdirSync(outDir)
-  .filter((name) => name.startsWith(prefix) && name.endsWith('.node') && !name.endsWith(`${stamp}.node`))
-  .map((name) => join(outDir, name));
-for (const path of stale) {
-  try {
-    rmSync(path);
-  } catch {
-    continue;
-  }
-}
+pruneStale();
 
 console.log(`dsh-native-tools: addon written to native/${prefix}.${stamp}.node`);
