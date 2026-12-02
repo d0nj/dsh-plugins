@@ -2,11 +2,96 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import type { ToolExecutionInput, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { ToolErrorInfo, ToolExecutionInput, ToolExecutionResult, ToolFailure, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ScheduledToolDispatch, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
 import type { AttemptBudget } from './limits.js'
 import type { PtcBindingFunction, PtcJsonValue } from './ptc.js'
+
+export const DEFAULT_SUB_CALL_TIMEOUT_MS = 60_000
+
+export const TOOL_FAILURE_CODES = ['UNKNOWN_TOOL', 'TOOL_ARGS', 'APPROVAL_REJECTED', 'TOOL_TIMEOUT', 'TOOL_FAILURE'] as const
+
+export type ToolFailureCode = (typeof TOOL_FAILURE_CODES)[number]
+
+const CODE_ALIASES: Readonly<Record<string, ToolFailureCode>> = {
+  UNKNOWN_TOOL: 'UNKNOWN_TOOL',
+  INVALID_ARGS: 'TOOL_ARGS',
+  TOOL_ARGS: 'TOOL_ARGS',
+  APPROVAL_REJECTED: 'APPROVAL_REJECTED',
+  APPROVAL_CANCELLED: 'APPROVAL_REJECTED',
+  APPROVAL_UNAVAILABLE: 'APPROVAL_REJECTED',
+  SANDBOX_ESCALATION_INVALID_ARGUMENT: 'TOOL_ARGS',
+  SANDBOX_ESCALATION_REJECTED: 'APPROVAL_REJECTED',
+  SANDBOX_ESCALATION_CANCELLED: 'APPROVAL_REJECTED',
+  SANDBOX_ESCALATION_UNAVAILABLE: 'APPROVAL_REJECTED',
+  TOOL_TIMEOUT: 'TOOL_TIMEOUT',
+  ABORTED: 'TOOL_FAILURE',
+  ABORTED_BEFORE_DISPATCH: 'TOOL_FAILURE',
+  INVALID_TOOL_OUTPUT: 'TOOL_FAILURE',
+  TOOL_CONTEXT_UNAVAILABLE: 'TOOL_FAILURE',
+}
+
+const NAME_ALIASES: Readonly<Record<string, ToolFailureCode>> = {
+  ToolNotFoundError: 'UNKNOWN_TOOL',
+  ToolArgsError: 'TOOL_ARGS',
+  ApprovalError: 'APPROVAL_REJECTED',
+  SandboxEscalationError: 'APPROVAL_REJECTED',
+  ToolTimeoutError: 'TOOL_TIMEOUT',
+}
+
+export interface ToolFailureIdentity {
+  readonly name?: string
+  readonly code?: string
+}
+
+export function toolFailureCode(identity: ToolFailureIdentity): ToolFailureCode {
+  const byCode = identity.code === undefined ? undefined : CODE_ALIASES[identity.code]
+  if (byCode !== undefined) return byCode
+  const byName = identity.name === undefined ? undefined : NAME_ALIASES[identity.name]
+  return byName ?? 'TOOL_FAILURE'
+}
+
+export function resolveSubCallDeadline(configured: number | null | undefined, programTimeoutMs: number | null): number | null {
+  if (configured === null) return null
+  const wanted = configured === undefined || !Number.isFinite(configured) || configured <= 0 ? DEFAULT_SUB_CALL_TIMEOUT_MS : configured
+  return programTimeoutMs === null ? wanted : Math.min(wanted, programTimeoutMs)
+}
+
+function stallDescription(toolName: string, timeoutMs: number): string {
+  return `${toolName} exceeded ${timeoutMs}ms`
+}
+
+export const DRAIN_GRACE_MS = 250
+
+export function resolveDrainGraceMs(programDeadlineAt: number | undefined, now: number): number {
+  if (programDeadlineAt === undefined) return DRAIN_GRACE_MS
+  return Math.max(0, Math.min(DRAIN_GRACE_MS, programDeadlineAt - now))
+}
+
+export function abandonDescription(toolName: string): string {
+  return `${toolName} was still running when the program ended`
+}
+
+function abandonDetail(started: boolean): string {
+  return started ? 'was still running when the program ended' : 'was abandoned: the program finished before this call started'
+}
+
+function notStartedDescription(toolName: string): string {
+  return `${toolName} ${abandonDetail(false)}`
+}
+
+export class ToolCallFailure extends Error {
+  readonly code: ToolFailureCode
+  readonly toolName: string
+
+  constructor(code: ToolFailureCode, toolName: string, message: string) {
+    super(message)
+    this.name = 'ToolCallFailure'
+    this.code = code
+    this.toolName = toolName
+  }
+}
 
 interface Deferred {
   readonly promise: Promise<PtcJsonValue>
@@ -20,10 +105,24 @@ interface ScheduledCall {
   readonly durableArguments: unknown
   readonly input: ToolExecutionInput
   readonly deferred: Deferred
+  started: boolean
   settled: boolean
+  resolved: boolean
+  recorded: boolean
+  discarded: boolean
   result?: ToolExecutionResult
   failure?: unknown
+  deadline: AbortSignal | undefined
+  timeoutMs: number | undefined
+  onDeadline: (() => void) | undefined
   mode?: 'parallel' | 'exclusive'
+}
+
+interface DispatchOutcome {
+  readonly isError: boolean
+  readonly content: ContentBlock[]
+  readonly errorInfo?: unknown
+  readonly meta?: unknown
 }
 
 export interface DispatchDeps {
@@ -31,6 +130,8 @@ export interface DispatchDeps {
   readonly pipeline: ToolExecutionPipeline
   readonly budget: AttemptBudget
   readonly maxParallel: number
+  readonly subCallTimeoutMs: number | null
+  readonly programTimeoutMs: number | null
   readonly parent: ToolRunContext
   readonly log: (message: string) => void
 }
@@ -41,44 +142,135 @@ export class NestedDispatcher {
   readonly #deps: DispatchDeps
   readonly #pending: ScheduledCall[] = []
   readonly #commitQueue: ScheduledCall[] = []
+  readonly #calls = new Set<ScheduledCall>()
+  readonly #running = new Set<ScheduledCall>()
   readonly #inFlight = new Set<Promise<void>>()
-  readonly #logWork = new Set<Promise<void>>()
+  readonly #pendingWrites = new Set<Promise<void>>()
+  readonly #stalls: string[] = []
+  readonly #abandoned = new Set<string>()
+  readonly #programDeadlineAt: number | undefined
+  readonly #grace: Promise<void>
+  readonly #onAbort = (): void => {
+    this.#closed = true
+    this.#recordRunning()
+  }
+  #releaseGrace!: () => void
   #exclusiveActive = false
   #driving = false
   #driver: Promise<void> = Promise.resolve()
   #resolveWake: (() => void) | undefined
   #closed = false
+  #detached = false
+  #windowTimer: ReturnType<typeof setTimeout> | undefined
+  #graceTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(deps: DispatchDeps) {
     this.#deps = deps
+    this.#grace = new Promise<void>(resolve => {
+      this.#releaseGrace = resolve
+    })
+    this.#programDeadlineAt = deps.programTimeoutMs === null ? undefined : Date.now() + deps.programTimeoutMs
+    deps.parent.signal.addEventListener('abort', this.#onAbort, { once: true })
+    this.#windowTimer = this.#programDeadlineAt === undefined ? undefined : this.#armWindow(this.#programDeadlineAt)
+  }
+
+  #armWindow(deadlineAt: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      this.#recordRunning()
+    }, Math.max(0, deadlineAt - Date.now()))
+    timer.unref()
+    return timer
   }
 
   binding(name: string): PtcBindingFunction {
     return async (rawArguments: unknown): Promise<PtcJsonValue> => {
       const attempt = this.#deps.budget.next()
-      const dispatched = toJsonValue(rawArguments === undefined ? {} : rawArguments)
-      const durable = toJsonValue(dispatched)
+      let dispatched: PtcJsonValue
+      let durable: PtcJsonValue
+      try {
+        dispatched = toJsonValue(rawArguments === undefined ? {} : rawArguments)
+        durable = toJsonValue(dispatched)
+      } catch (error) {
+        throw namedFailure('TOOL_ARGS', name, messageOf(error))
+      }
       const call: ScheduledCall = {
         name,
         subCallId: `${String(this.#deps.parent.callId)}:ptc:${attempt}`,
         durableArguments: durable,
         deferred: defer(),
+        started: false,
         settled: false,
+        resolved: false,
+        recorded: false,
+        discarded: false,
+        deadline: undefined,
+        timeoutMs: undefined,
+        onDeadline: undefined,
         input: this.#executionInput(name, dispatched, attempt),
       }
       void call.deferred.promise.catch(() => {})
-      if (this.#closed) throw new Error('the program has already finished; no further tool calls are accepted')
+      if (this.#closed) throw namedFailure('TOOL_FAILURE', name, 'the program has already finished; no further tool calls are accepted')
       this.#pending.push(call)
+      this.#calls.add(call)
       this.#notify()
       void this.#drive()
       return await call.deferred.promise
     }
   }
 
+  stalledCalls(): readonly string[] {
+    return [...this.#stalls]
+  }
+
+  abandonedCalls(): readonly string[] {
+    return [...this.#abandoned]
+  }
+
   async drain(): Promise<void> {
+    if (this.#detached) return
     this.#closed = true
-    await this.#drive()
-    while (this.#logWork.size > 0) await Promise.allSettled([...this.#logWork])
+    this.#notify()
+    await this.#waitForDrain(this.#drive())
+    await this.#detach()
+  }
+
+  #nothingToAwait(): boolean {
+    return this.#calls.size === 0 && this.#pendingWrites.size === 0
+  }
+
+  async #waitForDrain(driven: Promise<void>): Promise<void> {
+    const settled = driven.then(() => undefined, () => undefined)
+    if (this.#nothingToAwait()) return
+    const graceMs = resolveDrainGraceMs(this.#programDeadlineAt, Date.now())
+    if (graceMs <= 0) {
+      this.#releaseGrace()
+      return
+    }
+    this.#armGrace(graceMs)
+    await Promise.race([settled, this.#grace])
+  }
+
+  #armGrace(graceMs: number): void {
+    const timer = setTimeout(() => {
+      this.#releaseGrace()
+    }, graceMs)
+    timer.unref()
+    this.#graceTimer = timer
+  }
+
+  async #detach(): Promise<void> {
+    this.#detached = true
+    this.#deps.parent.signal.removeEventListener('abort', this.#onAbort)
+    if (this.#windowTimer !== undefined) clearTimeout(this.#windowTimer)
+    this.#notify()
+    for (const call of [...this.#calls]) {
+      if (call.settled) await this.#record(call)
+      else this.#abandon(call)
+    }
+    for (const call of this.#running) this.#abandoned.add(call.name)
+    if (this.#pendingWrites.size > 0) await Promise.allSettled([...this.#pendingWrites])
+    if (this.#graceTimer !== undefined) clearTimeout(this.#graceTimer)
+    this.#releaseGrace()
   }
 
   #executionInput(name: string, dispatched: unknown, attempt: number): ToolExecutionInput {
@@ -136,7 +328,7 @@ export class NestedDispatcher {
         const head = this.#commitQueue[0]
         if (head !== undefined && head.settled) {
           this.#commitQueue.shift()
-          await this.#commit(head)
+          await this.#record(head)
           if (head.mode === 'exclusive') this.#exclusiveActive = false
           continue
         }
@@ -157,7 +349,8 @@ export class NestedDispatcher {
             continue
           }
         }
-        if (this.#pending.length === 0 && this.#commitQueue.length === 0 && this.#inFlight.size === 0 && this.#logWork.size === 0) return
+        if (this.#detached) return
+        if (this.#pending.length === 0 && this.#commitQueue.length === 0 && this.#inFlight.size === 0) return
         await signal
       }
     } finally {
@@ -166,59 +359,220 @@ export class NestedDispatcher {
   }
 
   async #start(call: ScheduledCall): Promise<void> {
+    call.started = true
+    this.#running.add(call)
     this.#appendStart(call)
-    let prepared
+    const input = this.#armDeadline(call)
     try {
-      prepared = await this.#deps.pipeline.prepare(call.input)
+      const prepared = await this.#deps.pipeline.prepare(input)
+      if (call.discarded || this.#detached) {
+        this.#running.delete(call)
+        this.#abandon(call)
+        return
+      }
+      if (prepared.kind === 'dispatch') {
+        this.#launch(call, prepared.exec, () => this.#deps.pipeline.dispatch(prepared.exec))
+        return
+      }
+      this.#launch(call, prepared.exec, async () => ({ kind: prepared.kind, result: prepared.result }))
     } catch (error) {
       call.failure = error
-      call.settled = true
-      this.#notify()
-      return
+      this.#running.delete(call)
+      this.#settle(call)
     }
-    const flight = (async () => {
-      const outcome: ScheduledToolDispatch =
-        prepared.kind === 'dispatch' ? await this.#deps.pipeline.dispatch(prepared.exec) : { kind: prepared.kind, result: prepared.result }
-      const result = await this.#deps.pipeline.complete(prepared.exec, outcome)
-      call.result = result
-      call.settled = true
-      this.#trackLog(this.#settle(call, result))
-      this.#notify()
-    })()
-    this.#inFlight.add(flight)
-    flight.then(
-      () => {
-        this.#inFlight.delete(flight)
-        this.#notify()
-      },
-      () => {
-        this.#inFlight.delete(flight)
-        this.#notify()
-      },
-    )
   }
 
-  async #commit(call: ScheduledCall): Promise<void> {
-    while (this.#logWork.size > this.#deps.maxParallel) await Promise.race([...this.#logWork])
-    if (call.failure !== undefined) {
-      call.deferred.reject(call.failure)
+  #launch(call: ScheduledCall, exec: ToolRunContext, outcome: () => Promise<ScheduledToolDispatch>): void {
+    const flight = (async () => {
+      try {
+        call.result = await this.#deps.pipeline.complete(exec, await outcome())
+      } catch (error) {
+        call.failure = error
+      }
+      this.#settle(call)
+    })()
+    this.#inFlight.add(flight)
+    const finished = (): void => {
+      this.#inFlight.delete(flight)
+      this.#running.delete(call)
+      this.#noteLateSettlement(call)
+      this.#notify()
+    }
+    flight.then(finished, finished)
+  }
+
+  #noteLateSettlement(call: ScheduledCall): void {
+    if (!call.discarded) return
+    this.#deps.log(`codemode: ${call.name} (${call.subCallId}) settled after the program ended; its result was discarded`)
+  }
+
+  #armDeadline(call: ScheduledCall): ToolExecutionInput {
+    const timeoutMs = this.#deps.subCallTimeoutMs
+    if (timeoutMs === null) return call.input
+    const deadline = AbortSignal.timeout(timeoutMs)
+    call.deadline = deadline
+    call.timeoutMs = timeoutMs
+    call.onDeadline = () => {
+      this.#expire(call)
+    }
+    deadline.addEventListener('abort', call.onDeadline, { once: true })
+    return { ...call.input, signal: AbortSignal.any([call.input.signal, deadline]) }
+  }
+
+  #expire(call: ScheduledCall): void {
+    const timeoutMs = call.timeoutMs
+    if (call.resolved || timeoutMs === undefined) return
+    call.resolved = true
+    this.#failWithTimeout(call, timeoutMs)
+    this.#notify()
+  }
+
+  #settle(call: ScheduledCall): void {
+    this.#disarmDeadline(call)
+    call.settled = true
+    this.#resolve(call)
+    this.#notify()
+  }
+
+  #disarmDeadline(call: ScheduledCall): void {
+    const { deadline, onDeadline } = call
+    if (deadline === undefined || onDeadline === undefined) return
+    deadline.removeEventListener('abort', onDeadline)
+    call.onDeadline = undefined
+  }
+
+  #resolve(call: ScheduledCall): void {
+    if (call.resolved) return
+    call.resolved = true
+    const timeoutMs = call.timeoutMs
+    if (timeoutMs !== undefined && call.deadline?.aborted === true && !call.input.signal.aborted) {
+      this.#failWithTimeout(call, timeoutMs)
       return
     }
     const result = call.result
-    if (result === undefined) {
-      call.deferred.reject(new Error(`tool "${call.name}" settled without a result`))
+    if (call.failure !== undefined || result === undefined) {
+      call.deferred.reject(failureFromSettlement(call))
       return
     }
     if (result.isError) {
-      call.deferred.reject(new Error(result.error.message))
+      call.deferred.reject(failureFromToolResult(call.name, result.error))
       return
     }
     call.deferred.resolve(result.value)
   }
 
+  #failWithTimeout(call: ScheduledCall, timeoutMs: number): void {
+    const failure = timeoutFailure(call.name, timeoutMs)
+    this.#stalls.push(stallDescription(call.name, timeoutMs))
+    this.#recordOutcome(call, {
+      isError: true,
+      content: [{ type: 'text', text: failure.message }],
+      errorInfo: timeoutErrorInfo(),
+    })
+    call.deferred.reject(failure)
+  }
+
   #abandon(call: ScheduledCall): void {
+    this.#disarmDeadline(call)
     call.settled = true
-    call.deferred.reject(new Error(`tool "${call.name}" was abandoned: the program finished before this call started`))
+    if (!call.resolved) {
+      call.resolved = true
+      call.deferred.reject(namedFailure('TOOL_FAILURE', call.name, abandonDetail(call.started)))
+    }
+    this.#discard(call)
+    this.#calls.delete(call)
+  }
+
+  #recordRunning(): void {
+    for (const call of this.#openStarted()) this.#discard(call)
+    this.#notify()
+  }
+
+  #discard(call: ScheduledCall): void {
+    call.discarded = true
+    this.#abandoned.add(call.name)
+    this.#recordOutcome(call, abandonedOutcome(call.name, call.started))
+  }
+
+  #openStarted(): ScheduledCall[] {
+    return [...this.#calls].filter(call => call.started && !call.settled)
+  }
+
+  #claim(call: ScheduledCall): boolean {
+    if (call.recorded) return false
+    call.recorded = true
+    this.#calls.delete(call)
+    return true
+  }
+
+  async #record(call: ScheduledCall): Promise<void> {
+    if (!this.#claim(call)) return
+    const result = call.result
+    const write = result === undefined ? this.#writeFailure(call) : this.#writeResult(call, result)
+    this.#pendingWrites.add(write)
+    const finished = (): void => {
+      this.#pendingWrites.delete(write)
+    }
+    write.then(finished, finished)
+    await write
+  }
+
+  #writeFailure(call: ScheduledCall): Promise<void> {
+    const failure = failureFromSettlement(call)
+    this.#write(call, {
+      isError: true,
+      content: [{ type: 'text', text: failure.message }],
+      errorInfo: { name: 'ToolCallFailure', code: failure.code } satisfies ToolErrorInfo,
+    })
+    return Promise.resolve()
+  }
+
+  async #writeResult(call: ScheduledCall, result: ToolExecutionResult): Promise<void> {
+    const content = await this.#shapeContent(call.name, result.content)
+    this.#write(call, {
+      isError: result.isError,
+      content,
+      ...(result.isError && result.error.info !== undefined ? { errorInfo: result.error.info } : {}),
+      ...(result.meta === undefined ? {} : { meta: result.meta }),
+    })
+  }
+
+  #recordOutcome(call: ScheduledCall, outcome: DispatchOutcome): void {
+    if (this.#claim(call)) this.#write(call, outcome)
+  }
+
+  #write(call: ScheduledCall, outcome: DispatchOutcome): void {
+    const session = sessionOf(this.#deps.parent)
+    if (session === undefined) return
+    const identity = {
+      rootCallId: this.#deps.parent.rootCallId,
+      parentCallId: this.#deps.parent.callId,
+      subCallId: call.subCallId,
+      name: call.name,
+      isError: outcome.isError,
+    }
+    const durable = {
+      ...identity,
+      arguments: call.durableArguments,
+      ...(outcome.errorInfo === undefined ? {} : { error: outcome.errorInfo }),
+      content: outcome.content,
+      ...(outcome.meta === undefined ? {} : { meta: outcome.meta }),
+    }
+    if (this.#append(call, session, durable)) return
+    this.#append(call, session, {
+      ...identity,
+      content: [{ type: 'text', text: `${call.name}: the durable copy of this call could not be serialized` }],
+    })
+  }
+
+  #append(call: ScheduledCall, session: SessionAppender, payload: unknown): boolean {
+    try {
+      session.append('tool/ptc-dispatch', payload)
+      return true
+    } catch (error) {
+      this.#deps.log(`codemode: could not append tool/ptc-dispatch for ${call.name}: ${messageOf(error)}`)
+      return false
+    }
   }
 
   #appendStart(call: ScheduledCall): void {
@@ -237,29 +591,6 @@ export class NestedDispatcher {
     }
   }
 
-  #settle(call: ScheduledCall, result: ToolExecutionResult): Promise<void> {
-    const session = sessionOf(this.#deps.parent)
-    if (session === undefined) return Promise.resolve()
-    return (async () => {
-      const content = await this.#shapeContent(call.name, result.content)
-      try {
-        session.append('tool/ptc-dispatch', {
-          rootCallId: this.#deps.parent.rootCallId,
-          parentCallId: this.#deps.parent.callId,
-          subCallId: call.subCallId,
-          name: call.name,
-          arguments: call.durableArguments,
-          isError: result.isError,
-          ...(result.isError && result.error.info !== undefined ? { error: result.error.info } : {}),
-          content,
-          ...(result.meta === undefined ? {} : { meta: result.meta }),
-        })
-      } catch (error) {
-        this.#deps.log(`codemode: could not append tool/ptc-dispatch for ${call.name}: ${messageOf(error)}`)
-      }
-    })()
-  }
-
   async #shapeContent(name: string, content: ContentBlock[]): Promise<ContentBlock[]> {
     const dispatch = {
       name,
@@ -272,26 +603,63 @@ export class NestedDispatcher {
       if (waterfall === undefined) return content
       const tools = this.#deps.ctx.tools
       const agent = agentOf(this.#deps.parent) as object | undefined
-      return await waterfall.call(this.#deps.ctx, scopeTarget(tools as object, agent), 'tools/ptc-dispatch-log', dispatch, () => Promise.resolve(content))
+      const shaped = waterfall.call(this.#deps.ctx, scopeTarget(tools as object, agent), 'tools/ptc-dispatch-log', dispatch, () => Promise.resolve(content))
+      return await this.#withinGrace(shaped, content)
     } catch (error) {
       this.#deps.log(`codemode: tools/ptc-dispatch-log listener failed for ${name}: ${messageOf(error)}; logging the original content`)
       return content
     }
   }
 
-  #trackLog(work: Promise<void>): void {
-    this.#logWork.add(work)
-    work.then(
-      () => {
-        this.#logWork.delete(work)
-        this.#notify()
-      },
-      () => {
-        this.#logWork.delete(work)
-        this.#notify()
-      },
-    )
+  async #withinGrace<T>(work: Promise<T>, fallback: T): Promise<T> {
+    void work.catch(() => {})
+    const outcome = await Promise.race([work, this.#grace.then((): undefined => undefined)])
+    return outcome === undefined ? fallback : outcome
   }
+}
+
+function namedFailure(code: ToolFailureCode, toolName: string, detail: string): ToolCallFailure {
+  return new ToolCallFailure(code, toolName, `[${code}] ${toolName}: ${detail}`)
+}
+
+function timeoutFailure(toolName: string, timeoutMs: number): ToolCallFailure {
+  return new ToolCallFailure('TOOL_TIMEOUT', toolName, `[TOOL_TIMEOUT] ${toolName}: exceeded ${timeoutMs}ms`)
+}
+
+function timeoutErrorInfo(): ToolErrorInfo {
+  return { name: 'ToolTimeoutError', code: 'TOOL_TIMEOUT' }
+}
+
+function abandonedOutcome(toolName: string, started: boolean): DispatchOutcome {
+  return {
+    isError: true,
+    content: [{ type: 'text', text: started ? abandonDescription(toolName) : notStartedDescription(toolName) }],
+    errorInfo: { name: 'ToolCallFailure', code: 'TOOL_FAILURE' } satisfies ToolErrorInfo,
+  }
+}
+
+function failureFromToolResult(toolName: string, failure: ToolFailure): ToolCallFailure {
+  const info = failure.info
+  return namedFailure(toolFailureCode(info === undefined ? {} : info), toolName, failure.message)
+}
+
+function failureFromError(toolName: string, error: unknown): ToolCallFailure {
+  return namedFailure(codeOfError(error), toolName, messageOf(error))
+}
+
+function failureFromSettlement(call: ScheduledCall): ToolCallFailure {
+  return call.failure === undefined
+    ? namedFailure('TOOL_FAILURE', call.name, 'settled without a result')
+    : failureFromError(call.name, call.failure)
+}
+
+function codeOfError(error: unknown): ToolFailureCode {
+  if (typeof error !== 'object' || error === null) return 'TOOL_FAILURE'
+  const candidate = error as { readonly name?: unknown; readonly code?: unknown }
+  return toolFailureCode({
+    ...(typeof candidate.name === 'string' ? { name: candidate.name } : {}),
+    ...(typeof candidate.code === 'string' ? { code: candidate.code } : {}),
+  })
 }
 
 function defer(): Deferred {

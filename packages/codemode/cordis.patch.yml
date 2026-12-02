@@ -81,3 +81,5 @@
                   toolName: subagent_fork
           - id: codemode
             name: '@d0nj/dsh-codemode'
+            config:
+              mode: hybrid

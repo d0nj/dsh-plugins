@@ -10,7 +10,7 @@ export class AttemptBudget {
   #used = 0
 
   constructor(perMinute: number, timeoutMs: number | null) {
-    this.#limit = timeoutMs === null ? Number.POSITIVE_INFINITY : Math.floor((timeoutMs / 60_000) * perMinute)
+    this.#limit = timeoutMs === null ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor((timeoutMs / 60_000) * perMinute))
   }
 
   next(): number {

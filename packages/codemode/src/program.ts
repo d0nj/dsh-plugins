@@ -5,10 +5,10 @@ import type { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { buildCatalog, describeCatalogEntry, searchCatalog } from './catalog.js'
 import type { CatalogEntry, CatalogTool } from './catalog.js'
 import type { PluginConfig } from './config.js'
-import { NestedDispatcher } from './dispatch.js'
+import { NestedDispatcher, resolveSubCallDeadline } from './dispatch.js'
 import { AttemptBudget } from './limits.js'
 import { readSandboxPolicy, readWorkingDirectory } from './ptc.js'
-import type { PtcBindingFunction, PtcBindingNamespace, PtcJsonValue, PtcRunRequest, PtcRunResult, PtcRunSandbox, PtcRuntimePort } from './ptc.js'
+import type { PtcBindingFunction, PtcBindingNamespace, PtcJsonValue, PtcRunFailure, PtcRunRequest, PtcRunResult, PtcRunSandbox, PtcRuntimePort } from './ptc.js'
 
 export interface ProgramDeps {
   readonly ctx: Context
@@ -16,6 +16,7 @@ export interface ProgramDeps {
   readonly runtime: PtcRuntimePort
   readonly pipeline: ToolExecutionPipeline
   readonly log: (message: string) => void
+  readonly subCallTimeoutMs?: number | null
 }
 
 export interface RunCodeArgs {
@@ -62,6 +63,8 @@ export async function runProgram(deps: ProgramDeps, args: RunCodeArgs, exec: Too
     pipeline: deps.pipeline,
     budget: new AttemptBudget(deps.config.maxSubCallsPerMinute, spec.timeoutMs),
     maxParallel: deps.config.maxParallelSubCalls,
+    subCallTimeoutMs: resolveSubCallDeadline(deps.subCallTimeoutMs, spec.timeoutMs),
+    programTimeoutMs: spec.timeoutMs,
     parent: exec,
     log: deps.log,
   })
@@ -77,7 +80,7 @@ export async function runProgram(deps: ProgramDeps, args: RunCodeArgs, exec: Too
   } finally {
     await dispatcher.drain()
   }
-  return shapeOutput(result)
+  return shapeOutput(result, dispatcher.stalledCalls(), dispatcher.abandonedCalls(), deps.config.maxResultChars)
 }
 
 function catalogBindings(entries: readonly CatalogEntry[]): Record<string, PtcBindingFunction> {
@@ -122,17 +125,62 @@ function resolveSandboxPolicy(ctx: Context, exec: ToolRunContext) {
   }
 }
 
-function shapeOutput(result: PtcRunResult): RunCodeOutput {
+function shapeOutput(result: PtcRunResult, stalls: readonly string[], abandoned: readonly string[], maxResultChars: number): RunCodeOutput {
   if (result.error !== undefined) {
-    const captured = result.logs.length === 0 ? '' : `\nCaptured output:\n${result.logs.join('\n')}`
-    const sandbox = result.sandbox === undefined ? '' : `\nFile sandbox: ${describeSandbox(result.sandbox)}.`
-    throw new Error(`code run failed (${result.error.kind}): ${result.error.message}${captured}${sandbox}`)
+    throw new Error(formatProgramFailure({
+      failure: result.error,
+      logs: result.logs,
+      stalls,
+      abandoned,
+      ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
+    }, maxResultChars))
   }
   return {
     logs: result.logs,
     ...(result.value === undefined ? {} : { result: result.value }),
     ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
   }
+}
+
+export interface ProgramFailureReport {
+  readonly failure: PtcRunFailure
+  readonly logs: readonly string[]
+  readonly stalls: readonly string[]
+  readonly abandoned: readonly string[]
+  readonly sandbox?: PtcRunSandbox
+}
+
+export function formatProgramFailure(report: ProgramFailureReport, maxResultChars: number): string {
+  const parts = [`code run failed (${report.failure.kind}): ${report.failure.message}`]
+  if (report.stalls.length > 0) parts.push(`Nested calls stalled: ${report.stalls.join(', ')}.`)
+  if (report.abandoned.length > 0) parts.push(`Nested calls still running when the program ended: ${report.abandoned.join(', ')}.`)
+  if (report.logs.length > 0) parts.push(`Captured output:\n${elideLogs(report.logs, maxResultChars)}`)
+  if (report.sandbox !== undefined) parts.push(`File sandbox: ${describeSandbox(report.sandbox)}.`)
+  return parts.join('\n')
+}
+
+export function elideLogs(logs: readonly string[], limit: number): string {
+  const joined = logs.join('\n')
+  if (limit <= 0 || joined.length <= limit) return joined
+  const lines = joined.split('\n')
+  const marker = (omitted: number): string => `… (${omitted} of ${lines.length} log lines omitted) …`
+  const room = Math.max(0, limit - marker(lines.length).length)
+  const head = takeLines(lines, Math.ceil(room * 0.7))
+  const headChars = head.reduce((total, line) => total + line.length + 1, 0)
+  const tail = takeLines([...lines].reverse(), room - headChars)
+  const omitted = lines.length - head.length - tail.length
+  return [...head, marker(omitted), ...tail.reverse()].join('\n')
+}
+
+function takeLines(lines: readonly string[], limit: number): string[] {
+  const taken: string[] = []
+  let used = 0
+  for (const line of lines) {
+    if (used + line.length + 1 > limit) break
+    taken.push(line)
+    used += line.length + 1
+  }
+  return taken
 }
 
 export function describeSandbox(sandbox: PtcRunSandbox): string {

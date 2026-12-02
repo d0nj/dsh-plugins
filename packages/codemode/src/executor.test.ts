@@ -29,6 +29,7 @@ type Program = (scope: { tools: Bindings; catalog: Bindings }) => Promise<unknow
 class FakeRuntime implements PtcRuntimePort {
   readonly language = 'typescript'
   readonly isolation = 'fake'
+  retainsState?: boolean
   program: Program = async () => undefined
   request: PtcRunRequest | undefined
 
@@ -56,13 +57,15 @@ interface Harness {
   readonly appends: AppendRecord[]
 }
 
-async function mount(overrides: Partial<PluginConfig> = {}, withRuntime = true): Promise<Harness> {
+async function mount(overrides: Partial<PluginConfig> = {}, withRuntime = true, retainsState = false, resolve = true): Promise<Harness> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
   const runtime = new FakeRuntime()
+  if (retainsState) runtime.retainsState = true
   if (withRuntime) ctx.provide('ptcRuntime', runtime)
-  const settings = resolveSettings(Config({ direct: ['echo'], ...overrides }), { warn: () => {} })
+  const config = Config({ direct: ['echo'], ...overrides })
+  const settings = resolve ? resolveSettings(config, { warn: () => {} }) : config
   const executor = new CodeModeExecutor(ctx, settings, runtime)
   ctx.effect(() => ctx.tools.setExecutor(executor))
   const appends: AppendRecord[] = []
@@ -141,6 +144,30 @@ describe('CodeModeExecutor.describe', () => {
     assert.equal(typeof rendered, 'function')
     const text = typeof rendered === 'function' ? rendered(harness.ctx.tools.definitions()) : ''
     assert.match(text, /echo\(text: string\)/)
+  })
+
+  it('states persisted state when the runtime retains it', async () => {
+    const harness = await mount({}, true, true)
+    const section = harness.executor.sections?.[1]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.match(text, /Variables persist between calls for this agent/)
+    assert.doesNotMatch(text, /fresh Node process/)
+  })
+
+  it('names only direct tools that are actually bound', async () => {
+    const harness = await mount({ direct: ['echo', 'exit_plan_mode'] })
+    const section = harness.executor.sections?.[0]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.match(text, /Call `echo` directly/)
+    assert.doesNotMatch(text, /exit_plan_mode/)
+  })
+
+  it('states the bare transport rule when no direct tool is bound', async () => {
+    const harness = await mount({ direct: [] })
+    const section = harness.executor.sections?.[0]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.doesNotMatch(text, /directly/)
+    assert.match(text, /Reach every other tool from inside the program\./)
   })
 })
 
@@ -231,6 +258,39 @@ describe('direct calls', () => {
     const result = await run(harness, 'danger', {})
     assert.equal(result?.isError, true)
     assert.equal(result?.isError === true ? result.error.info?.code : undefined, 'UNKNOWN_TOOL')
+  })
+
+  it('names the callable tools and the one-line fix when it refuses a direct call', async () => {
+    const harness = await mount()
+    const result = await run(harness, 'danger', {})
+    const message = result?.isError === true ? result.error.message : ''
+    assert.match(message, /`run_code` and `echo` are callable directly/)
+    assert.match(message, /call `danger` from inside a `run_code` program: `return await tools\.danger\(\{ \.\.\. \}\)`/)
+  })
+
+  it('names the tools the profile excludes instead of a blanket rule', async () => {
+    const harness = await mount({ exclude: ['danger'] })
+    const section = harness.executor.sections?.[1]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.match(text, /`danger` is excluded from programs/)
+    assert.doesNotMatch(text, /`echo` is excluded/)
+  })
+
+  it('keeps a directly callable tool in the catalog when the same name is excluded', async () => {
+    const harness = await mount({ direct: ['echo'], exclude: ['echo'] }, true, false, false)
+    const section = harness.executor.sections?.[1]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.match(text, /echo\(text: string\)/)
+    assert.doesNotMatch(text, /`echo` is excluded/)
+    assert.match(text, /Every tool this program can call is listed below/)
+  })
+
+  it('counts the tools the prompt budget omits', async () => {
+    const harness = await mount({ maxInlineBytes: 1 })
+    const section = harness.executor.sections?.[1]
+    const text = typeof section?.text === 'function' ? section.text(harness.ctx.tools.definitions()) : ''
+    assert.match(text, /0 of 2 tools are listed below/)
+    assert.match(text, /2 tools omitted by the maxInlineBytes budget/)
   })
 })
 

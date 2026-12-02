@@ -43,10 +43,14 @@ export interface PtcRunSpec extends PtcRunRequest {
   readonly timeoutMs: number | null
 }
 
+export type PtcProgramFormat = 'function-body' | 'repl' | 'script'
+
 export interface PtcRuntimePort {
   readonly language: string
   readonly isolation: string
   readonly retainsState?: boolean
+  readonly programFormat?: PtcProgramFormat
+  readonly executionInstructions?: string
   release?(owner: object): Promise<void>
   resolve(request: PtcRunRequest): PtcRunSpec
   run(spec: PtcRunSpec): Promise<PtcRunResult>
