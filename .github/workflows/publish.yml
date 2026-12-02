@@ -198,6 +198,14 @@ jobs:
             grep -qE "native/dsh-natives\.${target}\.[a-f0-9]+\.node" /tmp/native-tools-pack.txt
           done
 
+      - name: Record the release base
+        run: echo "RELEASE_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Configure the release commit identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
       - name: Release
         run: pnpm run release
         env:
@@ -208,14 +216,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          sha=$(git rev-parse HEAD)
-          tag=$(git ls-remote --tags origin | awk -v sha="$sha" '
-            {
-              name = $2
-              sub(/^refs\/tags\//, "", name)
-              sub(/\^\{\}$/, "", name)
-              if ($1 == sha) print name
-            }' | grep -E '^@d0nj/dsh-native-tools@[0-9]' | head -n 1 || true)
+          git fetch --tags --force origin
+          tag=$(git tag --contains "$RELEASE_BASE" | grep -E '^@d0nj/dsh-native-tools@[0-9]' | head -n 1 || true)
           if [ -z "$tag" ]; then
             echo "::notice::no @d0nj/dsh-native-tools tag points at this commit; nothing to attach"
             exit 0

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const resolve = createRequire(import.meta.url)
 const semanticReleaseBin = join(dirname(resolve.resolve('semantic-release')), 'bin', 'semantic-release.js')
+const shareableConfig = join(root, 'release.config.mjs')
 const forwarded = process.argv.slice(2)
 
 const packages = readdirSync(join(root, 'packages'), { withFileTypes: true })
@@ -25,6 +26,7 @@ for (const { dir, manifest } of packages) {
     [
       semanticReleaseBin,
       '--extends', 'semantic-release-monorepo',
+      '--extends', shareableConfig,
       '--branches', 'main',
       '--tag-format', `${manifest.name}@\${version}`,
       ...forwarded,
