@@ -46,13 +46,11 @@ pnpm clean            # remove dist/ and dist-test/
 
 ## Installing a plugin into a profile
 
-The Harness installs a bundle by absolute path, so pass the directory this repository was cloned into:
-
-```text
-plugin_manager({ action: "install_bundle", target: "<absolute path to this repo>/packages/websearch-multi" })
-```
-
-A linked directory install picks up rebuilt files, but the Host runs in-process, so a module change needs a restart before the new code loads.
+Install the published packages from npm: add them to the profile's `dependencies` and to
+`dsh.profile.bundles` in `~/.dsh/profiles/<profile>/package.json`, run `pnpm install` in the profile
+directory, and restart the Harness. Nothing is built on the installing machine, including
+`@d0nj/dsh-native-tools`, whose tarball ships prebuilt addons. See [`INSTALL.md`](INSTALL.md) for the
+full walkthrough and for the contributor-only build steps.
 
 ## Releasing
 
@@ -60,6 +58,7 @@ Merge to `main`; the commit messages decide the release. [`.github/workflows/pub
 
 - `fix(...)` releases a patch, `feat(...)` a minor, and a `BREAKING CHANGE:` footer a major.
 - Scope the commit to the package it changes (`feat(ui-custom): ...`); a commit touching several packages releases each of them.
-- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot be created that way, so its first version is published manually once and the bot takes over from there.
+- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot be created that way, so its first version is published manually once and the bot takes over from there; [`INSTALL.md`](INSTALL.md#maintainer-only-the-first-d0njdsh-native-tools-publish) holds the exact commands.
+
 - Keep the workflow filename `publish.yml`: npm trusted publishers are configured against it.
 - A push that only touches root files (docs, CI, this driver) releases nothing. Run `pnpm release:dry` with a `GITHUB_TOKEN` to preview what a push would release.

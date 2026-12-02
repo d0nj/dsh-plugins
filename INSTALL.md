@@ -1,8 +1,8 @@
 # Installing these bundles into a dsh profile
 
-Each package is a [Cordis](https://cordis.js.org) bundle. Installing one adds rows to the profile's
-plug-in tree from its `cordis.patch.yml`, and the Harness loads compiled JavaScript from `dist/`, so
-the package must be built before it is linked.
+Each package is a [Cordis](https://cordis.js.org) bundle published to npm. Installing one adds rows
+to the profile's plug-in tree from its `cordis.patch.yml`, and the Harness loads compiled JavaScript
+from the `dist/` directory shipped in the tarball — nothing is built on the installing machine.
 
 ## Packages
 
@@ -25,23 +25,16 @@ is set). It holds `package.json`, a `pnpm-workspace.yaml` whose only workspace i
 `cordis.yml`, which is deliberately an empty entry list: the tree is composed from the bundles listed
 in `package.json`.
 
-1. Build the package. From the repository root:
-
-   ```bash
-   pnpm install
-   pnpm --filter @d0nj/dsh-<dir> build
-   ```
-
-2. Add a `link:` dependency pointing at the package directory and add the package name to
-   `dsh.profile.bundles` in the profile's `package.json`:
+1. Add the published packages as registry dependencies and list them in `dsh.profile.bundles` in the
+   profile's `package.json`:
 
    ```json
    {
      "name": "dsh-profile-<profile>",
      "private": true,
      "dependencies": {
-       "@d0nj/dsh-native-tools": "link:<repo>/packages/native-tools",
-       "@d0nj/dsh-ui-custom": "link:<repo>/packages/ui-custom"
+       "@d0nj/dsh-native-tools": "^1.0.0",
+       "@d0nj/dsh-ui-custom": "^1.0.0"
      },
      "dsh": {
        "profile": {
@@ -60,19 +53,20 @@ in `package.json`.
    `cordis.patch.yml` outranks every bundle patch, so override individual keys there rather than
    editing the package.
 
-3. Install the links in the profile directory:
+2. Install in the profile directory:
 
    ```bash
    cd ~/.dsh/profiles/<profile>
    pnpm install
    ```
 
-   The profile pins `nodeLinker: hoisted` and `autoInstallPeers: false`. Nothing is published for a
-   `link:` dependency, so the package is used exactly as built.
+   The profile pins `nodeLinker: hoisted` and `autoInstallPeers: false`. `pnpm add @d0nj/dsh-<dir>`
+   writes the dependency entry for you; the `dsh.profile.bundles` entry still has to be added by
+   hand.
 
-4. Restart the Host. Plugin modules run in-process, so neither a new bundle nor a rebuilt module is
-   loaded until the Harness restarts. A change confined to a browser half only needs a page reload
-   after `pnpm build`.
+3. Restart the Host. Plugin modules run in-process, so a newly installed bundle is not loaded until
+   the Harness restarts. An upgrade confined to a browser half (`@d0nj/dsh-ui-custom`,
+   `@d0nj/dsh-stats`) only needs a page reload once `pnpm install` has pulled the new version.
 
 To remove a bundle, delete its `dsh.profile.bundles` entry and its dependency, then `pnpm install`
 again. `plugin_manager` (`install_bundle`/`remove_bundle`) performs the same edits for an absolute
@@ -81,20 +75,23 @@ package path.
 ## `@d0nj/dsh-native-tools`
 
 The engines are a N-API addon, `native/dsh-natives.<platform>-<arch>.<hash>.node`. The published
-tarball carries one prebuilt addon per target, so an installed copy needs no toolchain. Building from
-source does:
+tarball carries a prebuilt addon for **win32-x64, linux-x64 and darwin-arm64**, so an installed copy
+needs **no Rust toolchain, no cmake and no build step**; `pnpm install` in the profile directory is
+the whole procedure.
 
-- **Rust 1.99.1**, pinned by `rust-toolchain.toml` at the repository root. The crate lives in
-  `crates/dsh-natives` and is built by `pnpm --filter @d0nj/dsh-native-tools build:native`, which
-  compiles only the host platform into `packages/native-tools/native/` (gitignored). The filename
-  carries a content hash because Windows refuses to overwrite a loaded `.node`; the loader picks the
-  newest match by mtime.
-- **`DSH_NATIVE_WASM=1`** compiles the WebAssembly grammar support, which pulls wasmtime and
-  therefore needs **cmake** on `PATH`. Without the variable the addon is smaller and reports wasm
-  translations as unavailable; the ten linked grammars and both AST tools still work.
-- A missing addon is not fatal: the `native-tools` row logs one error and registers nothing, leaving
-  the shipped file and search tools in place. The same fallback is why a profile that looks correct
-  but runs the stock tools usually has a `.node` that was never built or never packed.
+A missing addon is not fatal: the `native-tools` row logs one error and registers nothing, leaving
+the shipped file and search tools in place. A profile that looks correct but runs the stock tools
+almost always has no `.node` for its platform — check the log line, not the config.
+
+Users on **linux-arm64** find no prebuilt addon in the tarball, because packing every platform would
+triple its size. The addons are attached to the package's [GitHub
+releases](https://github.com/d0nj/dsh-plugins/releases) as well: download the
+`dsh-natives.linux-arm64.<hash>.node` asset and drop it into the installed package's `native/`
+directory (`~/.dsh/profiles/<profile>/node_modules/@d0nj/dsh-native-tools/native/`). The loader picks
+the file matching the running platform by modification time, so no further configuration is needed.
+
+**darwin-x64** has no prebuilt addon at all: no macOS Intel runner builds one. That platform either
+builds the addon from source — see the contributor section below — or runs with the shipped tools.
 
 `grammars.json` pins the wasm grammar manifest by SHA-256 and byte size. `grammarAutoDownload: true`
 fetches `<name>.wasm.zst` from `grammarBaseUrl` into `grammarDir` (`~/.dsh/grammars`) on first use;
@@ -151,5 +148,52 @@ dependencies, then `pnpm install` and restart. The shipped loader takes over on 
 - A bundle is skipped entirely when its declared `dsh-*` peer ranges do not satisfy the running
   Harness version. Compare the profile's Harness version with the `peerDependencies` in the affected
   package before debugging anything else.
-- `pnpm --filter @d0nj/dsh-<dir> build` must have run after the last source change; `dist/` is what
-  the Host loads, never `src/`.
+- To upgrade, widen or raise the range in the profile's `package.json` (or `pnpm update
+  @d0nj/dsh-<dir>`), `pnpm install`, and restart the Host. `dist/` ships inside the tarball, so there
+  is nothing to build after an update.
+
+## Maintainer only: the first `@d0nj/dsh-native-tools` publish
+
+npm authentication for this repository is OIDC trusted publishing only, and OIDC **cannot create a
+package** — it can only add versions to one that already exists. `@d0nj/dsh-native-tools` is the one
+package that hit this, so its first version is published by hand, once, by the maintainer; the bot
+takes over from every later release. semantic-release starts a package with no tag at `1.0.0`, so
+the manual version and the backfilled tag are both `1.0.0` to keep npm and git in agreement:
+
+```bash
+npm login
+cd packages/native-tools
+npm version 1.0.0 --no-git-tag-version
+pnpm build
+pnpm build:native
+npm publish --access public
+cd ../..
+git commit --all --message "chore(native-tools): set 1.0.0 for the manual first publish"
+git push origin main @d0nj/dsh-native-tools@1.0.0
+```
+
+`build:native` needs the Rust toolchain from `rust-toolchain.toml`; set `DSH_NATIVE_WASM=1` to also
+compile the wasm grammar support (needs cmake). The manual `1.0.0` tarball carries only the
+maintainer's own platform addon — acceptable for a bootstrap version, and the next bot release packs
+all three tarball platforms again.
+
+## Developing and contributing in this repo
+
+Everything in this section is for people hacking on the bundles. Users installing from npm never
+need any of it.
+
+- `pnpm install` at the repository root, then `pnpm build` compiles every package to `dist/`;
+  `pnpm typecheck`, `pnpm test` and `pnpm check` are the other gates. `dist/` is what the Host
+  loads, never `src/`, so rebuild after every source change.
+- To load a locally built package into a profile, point its dependency at the package directory with
+  a `link:` specifier (or use `plugin_manager` with the absolute path). Nothing is published for a
+  `link:` dependency, so the package is used exactly as built: rebuild, `pnpm install` in the
+  profile directory, and restart the Host.
+- **Rust 1.99.1**, pinned by `rust-toolchain.toml` at the repository root, builds the N-API addon.
+  The crate lives in `crates/dsh-natives` and is built by `pnpm --filter @d0nj/dsh-native-tools
+  build:native`, which compiles only the host platform into `packages/native-tools/native/`
+  (gitignored). The filename carries a content hash because Windows refuses to overwrite a loaded
+  `.node`; the loader picks the newest match by mtime.
+- **`DSH_NATIVE_WASM=1`** compiles the WebAssembly grammar support, which pulls wasmtime and
+  therefore needs **cmake** on `PATH`. Without the variable the addon is smaller and reports wasm
+  translations as unavailable; the ten linked grammars and both AST tools still work.
