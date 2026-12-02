@@ -36,21 +36,14 @@ pub fn begin_call() -> u32 {
 
 #[napi]
 pub fn cancel_call(id: u32) {
-    if let Some(flag) = tokens()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&id)
-    {
+    if let Some(flag) = tokens().lock().unwrap_or_else(|error| error.into_inner()).get(&id) {
         flag.store(true, Ordering::Relaxed);
     }
 }
 
 #[napi]
 pub fn end_call(id: u32) {
-    tokens()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&id);
+    tokens().lock().unwrap_or_else(|error| error.into_inner()).remove(&id);
 }
 
 pub(crate) fn token_of(id: Option<u32>) -> Arc<AtomicBool> {
@@ -77,12 +70,12 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-pub use diff::{diff_changed, diff_hunks, DiffHunk};
 pub use ast::{
-    ast_grep, ast_rewrite, decompress_zstd, grammar_dir_path, grammar_status, set_grammar_dir, summarize_code, AstGrepRequest,
-    AstGrepResponse, AstRewriteRequest, AstRewriteResponse, GrammarStatus, SummaryRequest, SummaryResponse,
-    SummarySegment,
+    ast_grep, ast_rewrite, decompress_zstd, grammar_dir_path, grammar_status, set_grammar_dir, summarize_code,
+    AstGrepRequest, AstGrepResponse, AstRewriteRequest, AstRewriteResponse, GrammarStatus, SummaryRequest,
+    SummaryResponse, SummarySegment,
 };
+pub use diff::{diff_changed, diff_hunks, DiffHunk};
 pub use edit::{edit_content, EditRequest, EditResponse};
 pub use glob::{glob, GlobRequest, GlobResponse};
 pub use grep::{grep, GrepHit, GrepRequest, GrepResponse};

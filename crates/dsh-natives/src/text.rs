@@ -1,5 +1,7 @@
 pub fn strip_eol(text: &str) -> &str {
-    text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(text)
+    text.strip_suffix('\n')
+        .map(|t| t.strip_suffix('\r').unwrap_or(t))
+        .unwrap_or(text)
 }
 
 pub fn truncate_utf8(text: &str, max_bytes: usize) -> &str {

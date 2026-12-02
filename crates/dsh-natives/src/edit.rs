@@ -34,10 +34,7 @@ fn count_occurrences(haystack: &str, needle: &str) -> u32 {
 
 fn run(req: &EditRequest, _cancel: &std::sync::atomic::AtomicBool) -> Result<EditResponse> {
     if req.old_string.is_empty() || req.old_string == req.new_string {
-        return Err(Error::new(
-            Status::InvalidArg,
-            "old_string and new_string must differ",
-        ));
+        return Err(Error::new(Status::InvalidArg, "old_string and new_string must differ"));
     }
 
     let crlf = dominant_crlf(&req.text);

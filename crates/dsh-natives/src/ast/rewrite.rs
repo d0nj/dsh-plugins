@@ -87,10 +87,7 @@ pub(crate) fn run(req: &AstRewriteRequest, _cancel: &std::sync::atomic::AtomicBo
         Some(stripped) if pending_newline => stripped.to_string(),
         _ => generated,
     };
-    Ok(AstRewriteResponse {
-        content,
-        replacements,
-    })
+    Ok(AstRewriteResponse { content, replacements })
 }
 
 blocking_task!(AstRewriteTask, AstRewriteRequest, run, AstRewriteResponse);

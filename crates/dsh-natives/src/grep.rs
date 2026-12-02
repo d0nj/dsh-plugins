@@ -47,11 +47,7 @@ struct HitSink {
 impl Sink for HitSink {
     type Error = std::io::Error;
 
-    fn matched(
-        &mut self,
-        _searcher: &Searcher,
-        mat: &SinkMatch,
-    ) -> std::result::Result<bool, Self::Error> {
+    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch) -> std::result::Result<bool, Self::Error> {
         self.total = self.total.saturating_add(1);
         if self.hits.len() < self.max_matches {
             let line = match std::str::from_utf8(mat.bytes()) {
@@ -114,12 +110,7 @@ fn run(req: &GrepRequest, cancel: &AtomicBool) -> Result<GrepResponse> {
         }
         let entry = match entry {
             Ok(entry) => entry,
-            Err(error) => {
-                return Err(Error::new(
-                    Status::GenericFailure,
-                    format!("search failed: {error}"),
-                ))
-            }
+            Err(error) => return Err(Error::new(Status::GenericFailure, format!("search failed: {error}"))),
         };
         if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
             continue;
@@ -127,9 +118,7 @@ fn run(req: &GrepRequest, cancel: &AtomicBool) -> Result<GrepResponse> {
         sink.current = entry.path().to_path_buf();
         searcher
             .search_path(&matcher, entry.path(), &mut sink)
-            .map_err(|error| {
-                Error::new(Status::GenericFailure, format!("search failed: {error}"))
-            })?;
+            .map_err(|error| Error::new(Status::GenericFailure, format!("search failed: {error}")))?;
     }
 
     Ok(GrepResponse {

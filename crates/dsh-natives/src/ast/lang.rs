@@ -79,18 +79,12 @@ pub static LANGUAGES: &[LangSpec] = &[
     lang!("typescript", '$', ["ts", "mts", "cts"], || {
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
     }),
-    lang!("tsx", '$', ["tsx"], || {
-        tree_sitter_typescript::LANGUAGE_TSX.into()
-    }),
+    lang!("tsx", '$', ["tsx"], || { tree_sitter_typescript::LANGUAGE_TSX.into() }),
     lang!("javascript", '$', ["js", "mjs", "cjs", "jsx"], || {
         tree_sitter_javascript::LANGUAGE.into()
     }),
-    lang!("json", '$', ["json", "jsonc"], || {
-        tree_sitter_json::LANGUAGE.into()
-    }),
-    lang!("rust", 'µ', ["rs"], || {
-        tree_sitter_rust::LANGUAGE.into()
-    }),
+    lang!("json", '$', ["json", "jsonc"], || { tree_sitter_json::LANGUAGE.into() }),
+    lang!("rust", 'µ', ["rs"], || { tree_sitter_rust::LANGUAGE.into() }),
     lang!("python", 'µ', ["py", "pyi"], || {
         tree_sitter_python::LANGUAGE.into()
     }),
@@ -100,12 +94,8 @@ pub static LANGUAGES: &[LangSpec] = &[
     lang!("markdown", '$', ["md", "markdown"], || {
         tree_sitter_md::LANGUAGE.into()
     }),
-    lang!("yaml", '$', ["yaml", "yml"], || {
-        tree_sitter_yaml::LANGUAGE.into()
-    }),
-    lang!("go", 'µ', ["go"], || {
-        tree_sitter_go::LANGUAGE.into()
-    }),
+    lang!("yaml", '$', ["yaml", "yml"], || { tree_sitter_yaml::LANGUAGE.into() }),
+    lang!("go", 'µ', ["go"], || { tree_sitter_go::LANGUAGE.into() }),
 ];
 
 pub fn language_by_id(id: &str) -> Option<&'static LangSpec> {

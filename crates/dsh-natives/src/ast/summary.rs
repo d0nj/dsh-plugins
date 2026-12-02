@@ -4,7 +4,6 @@ use tree_sitter::{Node, Tree};
 
 use crate::ast::lang::{language_by_id, language_for_path};
 
-
 const MAX_DEPTH: usize = 32;
 
 #[napi(object)]
@@ -34,7 +33,10 @@ pub struct SummaryResponse {
     pub language: String,
 }
 
-fn resolve_language(lang: Option<&str>, path: Option<&str>) -> std::result::Result<(String, tree_sitter::Language), napi::Error> {
+fn resolve_language(
+    lang: Option<&str>,
+    path: Option<&str>,
+) -> std::result::Result<(String, tree_sitter::Language), napi::Error> {
     if let Some(id) = lang.filter(|value| !value.trim().is_empty()) {
         if let Some(spec) = language_by_id(id) {
             return Ok((spec.id.to_string(), spec.native().get_language()));

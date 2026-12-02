@@ -103,4 +103,3 @@ blocking_task!(GlobTask, GlobRequest, run, GlobResponse);
 pub fn glob(request: GlobRequest) -> AsyncTask<GlobTask> {
     AsyncTask::new(GlobTask { request })
 }
-

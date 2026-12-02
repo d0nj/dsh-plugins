@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use napi_derive::napi;
 use napi::bindgen_prelude::{Buffer, Error, Result, Status};
+use napi_derive::napi;
 use tree_sitter::{Language, Parser, Tree};
 
 #[napi(object)]
@@ -49,7 +49,7 @@ pub fn wasm_grammar_file(id: &str) -> Option<PathBuf> {
 mod wasm {
     use std::sync::{Mutex, OnceLock};
 
-    use tree_sitter::{WasmStore, wasmtime::Engine};
+    use tree_sitter::{wasmtime::Engine, WasmStore};
 
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     static STORE: OnceLock<Mutex<Option<WasmStore>>> = OnceLock::new();
@@ -116,12 +116,8 @@ pub fn parse_source(language: &Language, source: &str) -> std::result::Result<Tr
         }
     }
     let mut parser = Parser::new();
-    parser
-        .set_language(language)
-        .map_err(|error| error.to_string())?;
-    parser
-        .parse(source, None)
-        .ok_or_else(|| "parse failed".to_string())
+    parser.set_language(language).map_err(|error| error.to_string())?;
+    parser.parse(source, None).ok_or_else(|| "parse failed".to_string())
 }
 
 #[napi]

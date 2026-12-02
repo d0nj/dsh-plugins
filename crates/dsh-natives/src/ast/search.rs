@@ -130,11 +130,12 @@ impl Collect<'_> {
             offset,
             limit,
         } = self;
-        let doc = StrDoc::try_new(text, spec.native()).or_else(|_| {
-            let padded = format!("{text}\n");
-            StrDoc::try_new(padded.as_str(), spec.native())
-        })
-        .map_err(|error| Error::new(Status::GenericFailure, format!("parse failed: {error}")))?;
+        let doc = StrDoc::try_new(text, spec.native())
+            .or_else(|_| {
+                let padded = format!("{text}\n");
+                StrDoc::try_new(padded.as_str(), spec.native())
+            })
+            .map_err(|error| Error::new(Status::GenericFailure, format!("parse failed: {error}")))?;
         let ast = AstGrep::doc(doc);
         for matched in ast.root().find_all(pattern) {
             *seen = seen.saturating_add(1);
