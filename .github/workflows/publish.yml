@@ -207,7 +207,8 @@ jobs:
                 ;;
             esac
           done
-          echo "packed platforms: $packed"
+          echo "packed platforms:"
+          printf '  %s\n' $packed
 
       - name: Record the release base
         run: echo "RELEASE_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
