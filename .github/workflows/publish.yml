@@ -1,15 +1,15 @@
 name: Publish
 
 # Releases are driven by Conventional Commits. `@d0nj/dsh-native-tools` ships a
-# N-API addon, so the addon is built on every host platform first and the tarball
-# packs all of them: the loader picks the file matching the running platform, and
-# a missing one silently falls back to the shipped tools.
+# N-API addon, so the addon is built on every packed platform first and the
+# tarball packs all of them: the loader picks the file matching the running
+# platform, and a missing one silently falls back to the shipped tools.
 #
-# The tarball packs linux-x64, darwin-arm64 and win32-x64. linux-arm64 is built
-# as a release asset only, because packing every platform would triple the
-# tarball's size; those users download the `.node` from the GitHub release.
-# darwin-x64 has no prebuild: no macOS Intel runner is provisioned here, so that
-# platform builds the addon from source.
+# The tarball packs linux-x64 and win32-x64. linux-arm64 is built as a release
+# asset only, because packing every platform would triple the tarball's size;
+# those users download the `.node` from the GitHub release. macOS has no
+# prebuild on either architecture: no macOS runner is provisioned here, so those
+# platforms build the addon from source.
 
 on:
   push:
@@ -33,9 +33,6 @@ jobs:
           - os: ubuntu-latest
             label: linux-x64
             artifact: native-linux-x64
-          - os: macos-latest
-            label: darwin-arm64
-            artifact: native-darwin-arm64
           - os: windows-latest
             label: win32-x64
             artifact: native-win32-x64
@@ -186,17 +183,31 @@ jobs:
           rm -rf packages/native-tools/native
           mkdir -p packages/native-tools/native
           cp "$RUNNER_TEMP/addons/"dsh-natives.linux-x64.*.node packages/native-tools/native/
-          cp "$RUNNER_TEMP/addons/"dsh-natives.darwin-arm64.*.node packages/native-tools/native/
           cp "$RUNNER_TEMP/addons/"dsh-natives.win32-x64.*.node packages/native-tools/native/
 
-      - name: Verify every packed platform is in the tarball
+      - name: Verify the tarball carries exactly linux-x64 and win32-x64
         run: |
           set -euo pipefail
           cd packages/native-tools
           pnpm pack --dry-run 2>&1 | tee /tmp/native-tools-pack.txt
-          for target in linux-x64 darwin-arm64 win32-x64; do
-            grep -qE "native/dsh-natives\.${target}\.[a-f0-9]+\.node" /tmp/native-tools-pack.txt
+          packed=$(grep -oE 'native/dsh-natives\.[a-z0-9]+-[a-z0-9]+\.[a-f0-9]+\.node' /tmp/native-tools-pack.txt \
+            | sed -E 's#native/dsh-natives\.([a-z0-9]+-[a-z0-9]+)\..*#\1#' | sort -u || true)
+          for platform in linux-x64 win32-x64; do
+            if ! grep -Fxq "$platform" <<<"$packed"; then
+              echo "::error::the tarball is missing native/dsh-natives.$platform.<hash>.node"
+              exit 1
+            fi
           done
+          for platform in $packed; do
+            case "$platform" in
+              linux-x64|win32-x64) ;;
+              *)
+                echo "::error::the tarball carries native/dsh-natives.$platform.<hash>.node, which is not a packed platform"
+                exit 1
+                ;;
+            esac
+          done
+          echo "packed platforms: $packed"
 
       - name: Record the release base
         run: echo "RELEASE_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
