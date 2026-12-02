@@ -1,6 +1,6 @@
 {
   "name": "@d0nj/dsh-native-tools",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "description": "Rust-backed replacements for the DeepSeek Harness file and search tools: in-process ripgrep, glob, read and edit engines behind a thin Cordis tool layer.",
   "license": "MIT",
   "repository": {
