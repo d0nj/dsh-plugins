@@ -59,6 +59,13 @@ function delay(ms: number, unref = false): Promise<void> {
   })
 }
 
+function holdLoopOpen<T>(work: Promise<T>): Promise<T> {
+  const handle = setTimeout(() => {}, 5_000)
+  return work.finally(() => {
+    clearTimeout(handle)
+  })
+}
+
 interface MountOptions {
   readonly subCallTimeoutMs: number | null
   readonly config?: Partial<PluginConfig>
@@ -204,25 +211,25 @@ describe('runProgram', () => {
   it('reports which nested call stalled in the program failure text', async () => {
     const deps = await mount({ subCallTimeoutMs: 20 })
     ;(deps.runtime as FakeRuntime).program = awaiting('slow')
-    await assert.rejects(runProgram(deps, { code: 'await tools.slow({})', description: 'slow' }, parent()), (error: unknown) => {
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'await tools.slow({})', description: 'slow' }, parent()), (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /^code run failed \(exception\): \[TOOL_TIMEOUT\] slow: exceeded 20ms\n/u)
       assert.match(error.message, /Nested calls stalled: slow exceeded 20ms\./u)
       return true
-    })
+    }))
   })
 
   it('settles at the deadline plus grace when a nested tool never settles', async () => {
     const deps = await mount({ subCallTimeoutMs: 30 })
     ;(deps.runtime as FakeRuntime).program = awaiting('stuck')
     const started = Date.now()
-    await assert.rejects(runProgram(deps, { code: 'await tools.stuck({})', description: 'stuck' }, parent()), (error: unknown) => {
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'await tools.stuck({})', description: 'stuck' }, parent()), (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /^code run failed \(exception\): \[TOOL_TIMEOUT\] stuck: exceeded 30ms\n/u)
       assert.match(error.message, /Nested calls stalled: stuck exceeded 30ms\./u)
       assert.match(error.message, /Nested calls still running when the program ended: stuck\./u)
       return true
-    })
+    }))
     const elapsed = Date.now() - started
     assert.ok(elapsed < DRAIN_GRACE_MS + 400, `runProgram settled after ${elapsed}ms, inside the grace window`)
   })
@@ -231,11 +238,11 @@ describe('runProgram', () => {
     const deps = await mount({ subCallTimeoutMs: 30 })
     ;(deps.runtime as FakeRuntime).program = awaiting('glacial')
     const started = Date.now()
-    await assert.rejects(runProgram(deps, { code: 'await tools.glacial({})', description: 'glacial' }, parent()), (error: unknown) => {
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'await tools.glacial({})', description: 'glacial' }, parent()), (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /Nested calls still running when the program ended: glacial\./u)
       return true
-    })
+    }))
     const elapsed = Date.now() - started
     assert.ok(elapsed < 1_000, `runProgram settled after ${elapsed}ms, well before the 1200ms tool returned`)
   })
@@ -246,12 +253,12 @@ describe('runProgram', () => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 30)
     const started = Date.now()
-    await assert.rejects(runProgram(deps, { code: 'await tools.stuck({})', description: 'stuck' }, parent(controller.signal)), (error: unknown) => {
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'await tools.stuck({})', description: 'stuck' }, parent(controller.signal)), (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /^code run failed \(exception\): the program was aborted\n/u)
       assert.match(error.message, /Nested calls still running when the program ended: stuck\./u)
       return true
-    })
+    }))
     clearTimeout(timer)
     const elapsed = Date.now() - started
     assert.ok(elapsed < DRAIN_GRACE_MS + 400, `runProgram settled after ${elapsed}ms, inside the grace window`)
@@ -264,7 +271,7 @@ describe('runProgram', () => {
       assert.ok(quick)
       return await quick({ text: 'one' })
     }
-    const output = await runProgram(deps, { code: 'return tools.quick({ text: "one" })', description: 'quick' }, parent())
+    const output = await holdLoopOpen(runProgram(deps, { code: 'return tools.quick({ text: "one" })', description: 'quick' }, parent()))
     assert.deepEqual(output.result, { text: 'one' })
   })
 })
