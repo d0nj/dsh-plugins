@@ -83,6 +83,16 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
+      - name: Check Rust formatting
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
+        run: cargo fmt --all --check
+
+      - name: Lint the addon
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/rustup
+        run: cargo clippy --release -p dsh-natives --all-targets -- -D warnings
+
       - name: Build, typecheck, test, check
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
