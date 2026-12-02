@@ -8,6 +8,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const resolve = createRequire(import.meta.url)
 const semanticReleaseBin = join(dirname(resolve.resolve('semantic-release')), 'bin', 'semantic-release.js')
 const shareableConfig = join(root, 'release.config.mjs')
+const nativeToolsScope = join(root, 'scripts', 'release-scope.mjs')
 const forwarded = process.argv.slice(2)
 
 const packages = readdirSync(join(root, 'packages'), { withFileTypes: true })
@@ -19,13 +20,16 @@ const packages = readdirSync(join(root, 'packages'), { withFileTypes: true })
 
 const failures = []
 
+const scopeConfigFor = (manifest) =>
+  manifest.name === '@d0nj/dsh-native-tools' ? nativeToolsScope : 'semantic-release-monorepo'
+
 for (const { dir, manifest } of packages) {
   console.log(`\n=== ${manifest.name} ===`)
   const result = spawnSync(
     process.execPath,
     [
       semanticReleaseBin,
-      '--extends', 'semantic-release-monorepo',
+      '--extends', scopeConfigFor(manifest),
       '--extends', shareableConfig,
       '--branches', 'main',
       '--tag-format', `${manifest.name}@\${version}`,

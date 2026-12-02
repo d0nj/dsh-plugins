@@ -13,9 +13,11 @@ Merge to `main`; Conventional Commits decide the release. Never edit a version b
 
 - `fix(...)` releases a patch, `feat(...)` a minor, a `BREAKING CHANGE:` footer a major.
 - Scope a commit to the package directory (`feat(ui-custom): ...`). Only commits touching a package's files count for it, so one commit can release several packages.
-- Each package versions independently from its own `<name>@<version>` tag; [`scripts/release.mjs`](scripts/release.mjs) runs semantic-release per public package with `semantic-release-monorepo`.
-- Each release commits the `package.json` bump and its generated `CHANGELOG.md` back to `main` with a `chore(release): <version> [skip ci]` message.
-- A push touching only root files (docs, workflows, scripts) releases nothing.
+- [`scripts/release.mjs`](scripts/release.mjs) runs semantic-release once per public package. Every package takes its commit scope from `semantic-release-monorepo`, except `@d0nj/dsh-native-tools`, which takes it from [`scripts/release-scope.mjs`](scripts/release-scope.mjs) because its sources sit outside the package directory: `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `rustfmt.toml` release it too.
+- Each package versions independently from its own `<name>@<version>` tag.
+- Each release commits the `package.json` bump and its generated `CHANGELOG.md` back to `main` with a `chore(release): <name>@<version> [skip ci]` message; the tag names the package that released.
+- A push touching only root files (docs, workflows, scripts) releases nothing, except the addon sources above, which release `@d0nj/dsh-native-tools`.
+- A `publish.yml` run syncs its checkout to `origin/main` before it installs anything, so a run queued behind a later push releases the current tip instead of the superseded HEAD it was triggered at.
 - Preview a push with `pnpm release:dry` and a `GITHUB_TOKEN` in the environment.
 
 ## Changelogs
