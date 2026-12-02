@@ -22,12 +22,16 @@ class FakeRuntime implements PtcRuntimePort {
   readonly language = 'typescript'
   readonly isolation = 'fake'
   program: Program = async () => undefined
+  resolved = 0
+  runs = 0
 
   resolve(request: PtcRunRequest): PtcRunSpec {
+    this.resolved += 1
     return { ...request, cwd: request.cwd ?? process.cwd(), timeoutMs: request.timeoutMs ?? 120_000 }
   }
 
   async run(spec: PtcRunSpec): Promise<PtcRunResult> {
+    this.runs += 1
     const tools = spec.bindings.find(entry => entry.global === 'tools')?.functions ?? {}
     try {
       const value = await Promise.race([this.program({ tools }), abortOutcome(spec.signal)])
@@ -142,6 +146,33 @@ function parent(signal: AbortSignal = new AbortController().signal): Parameters<
     deferContext: () => {},
     concludeTurn: () => {},
   }
+}
+
+interface AppendRecord {
+  readonly type: string
+  readonly data: unknown
+}
+
+function sessionParent(appends: AppendRecord[]): Parameters<typeof runProgram>[2] {
+  const agent = { session: { append: (type: string, data: unknown): void => void appends.push({ type, data }) } }
+  return { ...parent(), agent: agent as never }
+}
+
+function countedTool(name: string, onCall: () => void): ToolDefinition {
+  return defineTool({
+    name,
+    description: `Counts calls to ${name}.`,
+    parameters: { text: { type: 'string' } },
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: () => [{ type: 'text', text: 'ok' }],
+    },
+    execute: async () => {
+      onCall()
+      return { ok: true }
+    },
+  })
 }
 
 function awaiting(tool: 'slow' | 'stuck' | 'glacial'): Program {
@@ -273,5 +304,58 @@ describe('runProgram', () => {
     }
     const output = await holdLoopOpen(runProgram(deps, { code: 'return tools.quick({ text: "one" })', description: 'quick' }, parent()))
     assert.deepEqual(output.result, { text: 'one' })
+  })
+})
+
+describe('runProgram ambient gate', () => {
+  it('refuses a program that imports before the runtime starts', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    const appends: AppendRecord[] = []
+    let dispatched = 0
+    deps.ctx.tools.register(countedTool('read', () => (dispatched += 1)))
+    deps.ctx.tools.register(countedTool('write', () => (dispatched += 1)))
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: "await import('node:fs')", description: 'write a file' }, sessionParent(appends)), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(
+        error.message,
+        "[AMBIENT_ACCESS] dynamic import at line 1, column 7: `import('node:fs')` is not available in a program. Use the bound tools — `tools.read`, `tools.write` — so the call goes through approval and the change is recorded.",
+      )
+      return true
+    }))
+    const runtime = deps.runtime as FakeRuntime
+    assert.equal(runtime.resolved, 0, 'the runtime never resolved a spec')
+    assert.equal(runtime.runs, 0, 'the runtime never started a program')
+    assert.equal(dispatched, 0, 'no nested tool was dispatched')
+    assert.deepEqual(appends, [], 'no dispatch record was appended')
+  })
+
+  it('falls back to the bound tools when no write tool is bound', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'process.exit(1)', description: 'exit' }, parent()), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /^\[AMBIENT_ACCESS\] process global at line 1, column 1: `process` is not available in a program\. Use the bound tools so the call goes through approval and the change is recorded\.$/u)
+      return true
+    }))
+    assert.equal((deps.runtime as FakeRuntime).runs, 0)
+  })
+
+  it('runs the program when allowAmbientAccess is enabled', async () => {
+    const deps = await mount({ subCallTimeoutMs: null, config: { allowAmbientAccess: true } })
+    ;(deps.runtime as FakeRuntime).program = async () => 42
+    const output = await holdLoopOpen(runProgram(deps, { code: "return await import('node:fs')", description: 'allowed' }, parent()))
+    assert.equal(output.result, 42)
+    assert.equal((deps.runtime as FakeRuntime).runs, 1)
+  })
+
+  it('still runs a program that only uses the bound tools', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const quick = scope.tools.quick
+      assert.ok(quick)
+      return await quick({ text: 'one' })
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'return tools.quick({ text: "one" })', description: 'quick' }, parent()))
+    assert.deepEqual(output.result, { text: 'one' })
+    assert.equal((deps.runtime as FakeRuntime).runs, 1)
   })
 })

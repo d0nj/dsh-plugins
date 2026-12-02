@@ -40,6 +40,7 @@ export interface PluginConfig {
   subCallTimeoutMs: number
   maxSubCallsPerMinute: number
   maxParallelSubCalls: number
+  allowAmbientAccess: boolean
 }
 
 export interface ResolvedSettings extends Omit<PluginConfig, 'subCallTimeoutMs'> {
@@ -79,6 +80,10 @@ export const Config: z<Partial<PluginConfig>, PluginConfig> = z.object({
     .description('Positive integer deadline for each nested tool call in milliseconds, never longer than the program timeout; 0 disables the per-call deadline.'),
   maxSubCallsPerMinute: z.natural().min(1).default(1_024).description('Nested tool-call attempts allowed per minute of the resolved timeout.'),
   maxParallelSubCalls: z.natural().min(1).default(10).description('Maximum overlapping nested tool calls per program.'),
+  allowAmbientAccess: z
+    .boolean()
+    .default(false)
+    .description('Let a program import modules and reach the filesystem, the network and the process directly by skipping the static gate that refuses those constructs before the program starts; a direct write then bypasses approval, the durable dispatch record and the diff, so disabling the gate is unsafe.'),
 })
 
 export interface SettingsIssues {

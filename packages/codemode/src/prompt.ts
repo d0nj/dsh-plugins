@@ -27,10 +27,18 @@ const CATALOG_HEADER = '### Catalog'
 
 const MCP_NAME = /^mcp__([a-z0-9][\w.-]*?)__/i
 
-const NODE_ACCESS = 'Node APIs are reachable with `await import(\'node:fs\')`, under the session sandbox policy.'
+const AMBIENT_TOOL_NAMES = ['read', 'write', 'edit', 'grep', 'glob', 'pwsh'] as const
+
 const FRESH_PROCESS = 'Each program is a fresh Node process with an empty `process.env`.'
 const PERSISTED_PROCESS = 'Variables persist between calls for this agent because the runtime keeps one REPL per agent, and the host may reset it.'
 const PERSISTED_STATE = 'Variables persist between calls for this agent, and the host may reset them.'
+
+export interface AmbientPrompt {
+  readonly allowed: boolean
+  readonly bound: readonly string[]
+}
+
+const NO_AMBIENT: AmbientPrompt = { allowed: false, bound: [] }
 
 export function directInstruction(direct: readonly string[]): string {
   if (direct.length === 0) return NO_DIRECT_INSTRUCTION
@@ -41,19 +49,33 @@ function describesItsOwnProcess(runtime: ProgramRuntime): boolean {
   return (runtime.executionInstructions?.trim() ?? '') !== ''
 }
 
-function processClause(runtime: ProgramRuntime): string {
-  if (runtime.retainsState !== true) return `${FRESH_PROCESS} ${NODE_ACCESS}`
-  return `${describesItsOwnProcess(runtime) ? PERSISTED_STATE : PERSISTED_PROCESS} ${NODE_ACCESS}`
+function processClause(runtime: ProgramRuntime, ambient: AmbientPrompt): string {
+  const clause = ambientSentence(ambient)
+  if (runtime.retainsState !== true) return `${FRESH_PROCESS} ${clause}`
+  return `${describesItsOwnProcess(runtime) ? PERSISTED_STATE : PERSISTED_PROCESS} ${clause}`
 }
 
-export function callRules(runtime: ProgramRuntime, facts: CatalogFacts): string {
+function ambientSentence(ambient: AmbientPrompt): string {
+  if (ambient.allowed) {
+    return `Imports, the filesystem, the network and the process are reachable directly because \`allowAmbientAccess\` is enabled; prefer ${ambientTools(ambient.bound)} so the call goes through approval and the change is recorded.`
+  }
+  return `A program cannot import modules or reach the filesystem, the network or the process: use ${ambientTools(ambient.bound)} so the call goes through approval and the change is recorded.`
+}
+
+function ambientTools(bound: readonly string[]): string {
+  const names = AMBIENT_TOOL_NAMES.filter(name => bound.includes(name))
+  if (names.length === 0) return 'the bound tools'
+  return `the bound tools — ${names.map(name => `\`tools.${name}\``).join(', ')} —`
+}
+
+export function callRules(runtime: ProgramRuntime, facts: CatalogFacts, ambient: AmbientPrompt = NO_AMBIENT): string {
   return `## Writing code for run_code
 
 - ${discoveryClause(facts)}
 - Match tools by capability, not by name. When you are unsure which tool fits, call \`await catalog.search({ query })\` with the user's own words: it matches tool names, descriptions, argument names, and argument docs. \`await catalog.describe({ name })\` expands one tool's arguments.
 - Never conclude that a capability is missing because you do not recognise a name. Search first, then tell the user what exists.
 - \`console.log(...)\` output comes back in \`logs\`; \`return\` produces the program's \`result\` and intermediate results stay out of the conversation.
-- ${processClause(runtime)}
+- ${processClause(runtime, ambient)}
 - Call tools as \`await tools.name(args)\`, or \`tools["my-tool"](args)\` for exotic names. Arguments must be lossless JSON; each call resolves to the tool's canonical JSON value.
 - A failed call rejects with \`ToolCallError\`: \`toolName\` names the failed tool and \`message\` opens with a bracketed code — \`UNKNOWN_TOOL\` (not a bound tool), \`TOOL_ARGS\` (arguments rejected), \`APPROVAL_REJECTED\` (denied), \`TOOL_TIMEOUT\` (deadline passed), \`TOOL_FAILURE\` (the tool itself failed); \`try/catch\` it to continue, and a timeout or a denial says nothing about whether the tool exists.
 - Within one program, independent read-only calls may overlap under \`Promise.all\` while mutating calls run alone, in submission order; separate programs can overlap, so do not rely on ordering across them. Await dependent work.`
@@ -107,9 +129,10 @@ export function renderCatalog(entries: readonly CatalogEntry[], mode: CatalogMod
   return layoutCatalog(entries, mode, maxInlineBytes, []).text
 }
 
-export function renderSections(entries: readonly CatalogEntry[], mode: CatalogMode, maxInlineBytes: number, runtime: ProgramRuntime, excluded: readonly string[] = []): string {
+export function renderSections(entries: readonly CatalogEntry[], mode: CatalogMode, maxInlineBytes: number, runtime: ProgramRuntime, excluded: readonly string[] = [], allowAmbientAccess = false): string {
   const layout = layoutCatalog(entries, mode, maxInlineBytes, excluded)
-  return `${callRules(runtime, layout.facts)}\n\n${layout.text}`
+  const ambient: AmbientPrompt = { allowed: allowAmbientAccess, bound: entries.map(entry => entry.name) }
+  return `${callRules(runtime, layout.facts, ambient)}\n\n${layout.text}`
 }
 
 interface CatalogLayout {

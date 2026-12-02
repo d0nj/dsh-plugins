@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
+import { refuseAmbientAccess } from './ambient.js'
 import { buildCatalog, describeCatalogEntry, searchCatalog } from './catalog.js'
 import type { CatalogEntry, CatalogTool } from './catalog.js'
 import type { PluginConfig } from './config.js'
@@ -41,6 +42,7 @@ export async function runProgram(deps: ProgramDeps, args: RunCodeArgs, exec: Too
     direct: deps.config.direct,
     exclude: deps.config.exclude,
   })
+  refuseAmbientAccess(args.code, { bound: entries.map(entry => entry.name), allow: deps.config.allowAmbientAccess })
   const cwd = await resolveCwd(deps.ctx, exec)
   const sandboxPolicy = resolveSandboxPolicy(deps.ctx, exec)
   const request: PtcRunRequest = {

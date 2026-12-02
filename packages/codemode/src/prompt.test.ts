@@ -357,7 +357,8 @@ describe('renderSections', () => {
     for (const runtime of runtimes) {
       const text = renderSections(ENTRIES, 'hybrid', 24_000, runtime)
       assert.ok(text.startsWith(RULES), 'the rules are unchanged')
-      assert.match(text, /Each program is a fresh Node process with an empty `process\.env`\. Node APIs are reachable/)
+      assert.match(text, /Each program is a fresh Node process with an empty `process\.env`\. A program cannot import modules or reach the filesystem, the network or the process/)
+      assert.doesNotMatch(text, /Node APIs are reachable/)
     }
   })
 
@@ -424,5 +425,43 @@ describe('directInstruction', () => {
     const text = directInstruction([])
     assert.equal(text, '`run_code` is the program transport: a tool call naming any other tool fails. Reach every other tool from inside the program.')
     assert.doesNotMatch(text, /directly callable/)
+  })
+})
+
+describe('ambient access guidance', () => {
+  function rules(bound: readonly string[], allowed: boolean): string {
+    return callRules({}, facts('hybrid', ENTRIES.length, 0), { allowed, bound })
+  }
+
+  it('states that a program cannot import or reach the host', () => {
+    const text = rules(['read', 'write'], false)
+    assert.match(text, /A program cannot import modules or reach the filesystem, the network or the process: use the bound tools — `tools\.read`, `tools\.write` — so the call goes through approval and the change is recorded\./)
+    assert.doesNotMatch(text, /Node APIs are reachable/)
+    assert.doesNotMatch(text, /import\('node:fs'\)/)
+  })
+
+  it('names only the write tools that are bound', () => {
+    assert.match(rules(['other'], false), /: use the bound tools so the call goes through approval and the change is recorded\./)
+    assert.doesNotMatch(rules(['other'], false), /the bound tools —/)
+  })
+
+  it('does not claim imports are unavailable when the gate is disabled', () => {
+    const text = rules(['write'], true)
+    assert.doesNotMatch(text, /cannot import modules/)
+    assert.match(text, /Imports, the filesystem, the network and the process are reachable directly because `allowAmbientAccess` is enabled; prefer the bound tools — `tools\.write` — so the call goes through approval and the change is recorded\./)
+  })
+
+  it('derives the claim from the flag at render time', () => {
+    const denied = renderSections(ENTRIES, 'hybrid', 24_000, {}, [], false)
+    const allowed = renderSections(ENTRIES, 'hybrid', 24_000, {}, [], true)
+    assert.match(denied, /A program cannot import modules or reach the filesystem, the network or the process/)
+    assert.match(allowed, /reachable directly because `allowAmbientAccess` is enabled/)
+    assert.doesNotMatch(allowed, /cannot import modules/)
+  })
+
+  it('keeps the claim in the persistent-process branch', () => {
+    const text = renderSections(ENTRIES, 'hybrid', 24_000, { retainsState: true }, [], false)
+    assert.match(text, /Variables persist between calls for this agent because the runtime keeps one REPL per agent, and the host may reset it\. A program cannot import modules or reach the filesystem, the network or the process/)
+    assert.doesNotMatch(text, /Node APIs are reachable/)
   })
 })

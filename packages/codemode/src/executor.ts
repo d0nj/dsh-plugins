@@ -52,7 +52,7 @@ export class CodeModeExecutor implements ToolExecutor {
       {
         name: 'tools:codemode-catalog',
         order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
-        text: (tools: readonly ToolDefinition[]) => renderSections(this.#entries(tools), settings.mode, settings.maxInlineBytes, this.#runtime, this.#excluded(tools)),
+        text: (tools: readonly ToolDefinition[]) => renderSections(this.#entries(tools), settings.mode, settings.maxInlineBytes, this.#runtime, this.#excluded(tools), settings.allowAmbientAccess),
         interpolate: false,
       },
     ]

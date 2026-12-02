@@ -65,6 +65,7 @@ The cost is the catalog itself: a bound tool inlined with its argument docs cost
 | `subCallTimeoutMs` | `60000` | positive integer per-call deadline for one nested tool call, never longer than `timeoutMs`; `0` disables the per-call deadline |
 | `maxSubCallsPerMinute` | `1024` | nested call attempts per minute of resolved timeout |
 | `maxParallelSubCalls` | `10` | overlapping nested calls per program |
+| `allowAmbientAccess` | `false` | skips the static gate that refuses module imports, the `process` global and direct network calls; a direct filesystem write then bypasses approval, the dispatch record and the diff, so this is unsafe |
 
 ### Prompt surface
 
@@ -102,7 +103,11 @@ A failed nested call rejects with `ToolCallError`: `toolName` names the tool, an
 A timeout or a denial says nothing about whether the tool exists.
 Arguments and results must be lossless JSON.
 
+One refusal happens before the runtime starts: a program that references `import(`, `require(`, the `process` global, `eval(`, `new Function`, `child_process` or a bare `fetch(` fails with `[AMBIENT_ACCESS]`, naming the construct and its line so the fix takes one retry. Use the bound `tools` instead; `allowAmbientAccess` skips the check.
+
 ## Limits
+
+A program cannot import modules, reach the filesystem, the network or the process: `run_code` refuses those constructs before the runtime starts, and the refusal names what tripped and where. That gate is a static check, not a security boundary. It skips the contents of strings, comments and template literals and leaves member access such as `obj.process` or `client.fetch(...)` alone, so it reliably stops the accidental, the copy-pasted and the injection-shaped case; a determined program can still evade it with computed member access such as `globalThis['pro' + 'cess']`, and `globalThis.fetch(...)` passes it. The runtime and the session sandbox remain what actually hold the line; a real boundary needs the runtime's import handler or a different execution substrate. `allowAmbientAccess: true` skips the gate entirely, and disabling it is unsafe.
 
 - `per-call` runtime mode gives the program a real Node process inside the OS sandbox: codemode is not itself a confinement boundary, so the session sandbox mode is what limits file and process access.
 - Delegation (`subagent`, `subagent_fork`) stays directly callable and is also reachable from inside a program: a program can await one, or fan several out under `Promise.all` within `maxParallelSubCalls`.

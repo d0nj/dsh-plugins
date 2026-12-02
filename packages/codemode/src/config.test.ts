@@ -31,6 +31,11 @@ describe('Config', () => {
     const untyped: Partial<PluginConfig> = { subCallTimeoutMs: null }
     assert.equal(resolveSettings(Config(untyped), { warn: () => {} }).subCallTimeoutMs, DEFAULT_SUB_CALL_TIMEOUT_MS)
   })
+
+  it('refuses ambient access by default', () => {
+    assert.equal(Config({}).allowAmbientAccess, false)
+    assert.equal(Config({ allowAmbientAccess: true }).allowAmbientAccess, true)
+  })
 })
 
 describe('PRESETS', () => {
@@ -50,6 +55,7 @@ describe('PRESETS', () => {
       subCallTimeoutMs: 60_000,
       maxSubCallsPerMinute: 1_024,
       maxParallelSubCalls: 10,
+      allowAmbientAccess: false,
     })
   })
 
@@ -216,5 +222,13 @@ describe('resolveSettings', () => {
     const { settings, warnings } = resolve({ timeoutMs: 30_000, subCallTimeoutMs: 90_000 })
     assert.equal(settings.subCallTimeoutMs, 30_000)
     assert.deepEqual(warnings, [])
+  })
+
+  it('carries the ambient gate through the program config', () => {
+    const { settings, warnings } = resolve({ allowAmbientAccess: true })
+    assert.equal(settings.allowAmbientAccess, true)
+    assert.equal(programConfig(settings).allowAmbientAccess, true)
+    assert.deepEqual(warnings, [])
+    assert.equal(programConfig(resolve({}).settings).allowAmbientAccess, false)
   })
 })
