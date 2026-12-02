@@ -1,3 +1,10 @@
+# [@d0nj/dsh-codemode-v0.4.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.3.0...@d0nj/dsh-codemode@0.4.0) (2026-12-02)
+
+
+### Features
+
+* **codemode:** refuse ambient filesystem, network and process access from programs ([43c6c66](https://github.com/d0nj/dsh-plugins/commit/43c6c6608db9852059e4cd09bb199bb155d3c18f))
+
 # [@d0nj/dsh-codemode-v0.3.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.2.0...@d0nj/dsh-codemode@0.3.0) (2026-12-02)
 
 
