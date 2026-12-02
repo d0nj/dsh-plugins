@@ -2,7 +2,7 @@
 
 Two workflows run on a push to `main`:
 
-- [`ci.yml`](.github/workflows/ci.yml) verifies every push and pull request: `turbo run build:native build typecheck test check`, a `pnpm pack --dry-run` per package, and a check that the native tarball carries this runner's addon.
+- [`ci.yml`](.github/workflows/ci.yml) verifies every push and pull request: `cargo fmt --check` and clippy over the addon, `turbo run build:native build typecheck test check`, a `pnpm pack --dry-run` per package, and a check that the native tarball carries this runner's addon.
 - [`publish.yml`](.github/workflows/publish.yml) builds the native addon on four runners, repeats the verification, then releases every changed package to npm and opens its GitHub release.
 
 Both also run on `workflow_dispatch`. Keep the workflow filename `publish.yml`: it is the trusted publisher registered on npm.
