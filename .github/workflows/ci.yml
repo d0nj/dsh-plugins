@@ -107,9 +107,10 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Verify the native bundle ships its addon
+      - name: Verify the native bundle ships this runner's addon
         # The loader falls back to the shipped tools when the addon is missing,
         # so a tarball without it fails quietly. This turns that into a red build.
+        # CI builds linux-x64 only; publish.yml asserts every packed platform.
         run: |
           set -euo pipefail
           cd packages/native-tools

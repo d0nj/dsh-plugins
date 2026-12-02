@@ -5,9 +5,11 @@ name: Publish
 # packs all of them: the loader picks the file matching the running platform, and
 # a missing one silently falls back to the shipped tools.
 #
-# The matrix covers linux-x64, darwin-arm64 and win32-x64. darwin-x64 and
-# linux-arm64 have no hosted runner entry here yet; add them before claiming
-# those platforms.
+# The tarball packs linux-x64, darwin-arm64 and win32-x64. linux-arm64 is built
+# as a release asset only, because packing every platform would triple the
+# tarball's size; those users download the `.node` from the GitHub release.
+# darwin-x64 has no prebuild: no macOS Intel runner is provisioned here, so that
+# platform builds the addon from source.
 
 on:
   push:
@@ -30,10 +32,16 @@ jobs:
         include:
           - os: ubuntu-latest
             label: linux-x64
+            artifact: native-linux-x64
           - os: macos-latest
             label: darwin-arm64
+            artifact: native-darwin-arm64
           - os: windows-latest
             label: win32-x64
+            artifact: native-win32-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+            artifact: addon-linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -98,7 +106,7 @@ jobs:
       - name: Upload the addon
         uses: actions/upload-artifact@v7
         with:
-          name: native-${{ matrix.label }}
+          name: ${{ matrix.artifact }}
           path: packages/native-tools/native/*.node
           if-no-files-found: error
           retention-days: 7
@@ -132,11 +140,18 @@ jobs:
       - name: Upgrade npm for trusted publishing
         run: npm install --global npm@11
 
-      - name: Download the prebuilt addons
+      - name: Download the addons packed into the tarball
         uses: actions/download-artifact@v8
         with:
           pattern: native-*
-          path: packages/native-tools/native
+          path: ${{ runner.temp }}/addons
+          merge-multiple: true
+
+      - name: Download the addons published as release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: addon-*
+          path: ${{ runner.temp }}/addons
           merge-multiple: true
 
       - name: Install the pinned Rust toolchain
@@ -165,7 +180,48 @@ jobs:
           RUSTUP_HOME: ${{ runner.temp }}/rustup
         run: pnpm exec turbo run build:native build typecheck test check
 
+      - name: Stage the packed addons
+        run: |
+          set -euo pipefail
+          rm -rf packages/native-tools/native
+          mkdir -p packages/native-tools/native
+          cp "$RUNNER_TEMP/addons/"dsh-natives.linux-x64.*.node packages/native-tools/native/
+          cp "$RUNNER_TEMP/addons/"dsh-natives.darwin-arm64.*.node packages/native-tools/native/
+          cp "$RUNNER_TEMP/addons/"dsh-natives.win32-x64.*.node packages/native-tools/native/
+
+      - name: Verify every packed platform is in the tarball
+        run: |
+          set -euo pipefail
+          cd packages/native-tools
+          pnpm pack --dry-run 2>&1 | tee /tmp/native-tools-pack.txt
+          for target in linux-x64 darwin-arm64 win32-x64; do
+            grep -qE "native/dsh-natives\.${target}\.[a-f0-9]+\.node" /tmp/native-tools-pack.txt
+          done
+
       - name: Release
         run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attach the addons to the native-tools release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          tag=$(git ls-remote --tags origin | awk -v sha="$sha" '
+            {
+              name = $2
+              sub(/^refs\/tags\//, "", name)
+              sub(/\^\{\}$/, "", name)
+              if ($1 == sha) print name
+            }' | grep -E '^@d0nj/dsh-native-tools@[0-9]' | head -n 1 || true)
+          if [ -z "$tag" ]; then
+            echo "::notice::no @d0nj/dsh-native-tools tag points at this commit; nothing to attach"
+            exit 0
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag has no GitHub release; nothing to attach"
+            exit 0
+          fi
+          gh release upload "$tag" "$RUNNER_TEMP"/addons/*.node --clobber
