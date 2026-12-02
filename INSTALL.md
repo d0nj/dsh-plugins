@@ -154,11 +154,28 @@ dependencies, then `pnpm install` and restart. The shipped loader takes over on 
 
 ## Maintainer only: the first `@d0nj/dsh-native-tools` publish
 
-npm authentication for this repository is OIDC trusted publishing only, and OIDC **cannot create a
-package** — it can only add versions to one that already exists. `@d0nj/dsh-native-tools` is the one
-package that hit this, so its first version is published by hand, once, by the maintainer; the bot
-takes over from every later release. semantic-release starts a package with no tag at `1.0.0`, so
-the manual version and the backfilled tag are both `1.0.0` to keep npm and git in agreement:
+npm authentication for this repository is OIDC trusted publishing only, and a trusted publisher cannot
+make a package's first version installable by itself: npm stages a name that does not exist yet as the
+public placeholder `0.0.0-stage`, and the real version stays hidden until a maintainer approves it with
+2FA. That approval is the one manual step in the pipeline, and `@d0nj/dsh-native-tools` is the only
+package it applies to. Later releases publish straight through.
+
+The bot's first release of that package staged `1.0.0` — the tarball carrying all three prebuilt
+addons — created the tag `@d0nj/dsh-native-tools@1.0.0`, and attached every platform's `.node` to the
+GitHub release. What remains is the approval, and it has to happen within two days of the trusted
+publisher's first use, after which the trust relationship expires and must be recreated:
+
+```bash
+npm stage list
+npm stage view <stage-id>
+npm stage approve <stage-id>
+```
+
+`npm stage approve` prompts for the account's 2FA code; the **Staged Packages** tab on npmjs.com does
+the same. Approving `1.0.0` puts the tarball, addons included, on the registry.
+
+Where staged publishing is unavailable — an account whose trusted publisher still allows direct
+`npm publish` — publish the first version by hand instead:
 
 ```bash
 npm login
@@ -170,14 +187,16 @@ npm publish --access public
 cd ../..
 git add packages/native-tools/package.json
 git commit --message "chore(native-tools): set 1.0.0 for the manual first publish"
-git tag @d0nj/dsh-native-tools@1.0.0
 git push origin main @d0nj/dsh-native-tools@1.0.0
 ```
 
 `build:native` needs the Rust toolchain from `rust-toolchain.toml`; set `DSH_NATIVE_WASM=1` to also
-compile the wasm grammar support (needs cmake). The manual `1.0.0` tarball carries only the
+compile the wasm grammar support (needs cmake). The hand-published `1.0.0` tarball carries only the
 maintainer's own platform addon — acceptable for a bootstrap version, and the next bot release packs
-all three tarball platforms again.
+all three tarball platforms again. The bot has already pushed the `1.0.0` tag, so a hand publish of
+`1.0.0` matches it; a package that has no tag yet needs one backfilled, because semantic-release
+starts an untagged package at `1.0.0` and the manual version and the tag must agree.
+
 
 ## Developing and contributing in this repo
 

@@ -58,7 +58,8 @@ Merge to `main`; the commit messages decide the release. [`.github/workflows/pub
 
 - `fix(...)` releases a patch, `feat(...)` a minor, and a `BREAKING CHANGE:` footer a major.
 - Scope the commit to the package it changes (`feat(ui-custom): ...`); a commit touching several packages releases each of them.
-- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot be created that way, so its first version is published manually once and the bot takes over from there; [`INSTALL.md`](INSTALL.md#maintainer-only-the-first-d0njdsh-native-tools-publish) holds the exact commands.
+- npm authentication is OIDC trusted publishing only; there is no `NPM_TOKEN` secret. A package that does not exist on npm cannot go live on that alone — npm stages its first version and a maintainer approves it once with 2FA; [`INSTALL.md`](INSTALL.md#maintainer-only-the-first-d0njdsh-native-tools-publish) holds the commands. Every later release publishes straight through.
+
 
 - Keep the workflow filename `publish.yml`: npm trusted publishers are configured against it.
 - A push that only touches root files (docs, CI, this driver) releases nothing. Run `pnpm release:dry` with a `GITHUB_TOKEN` to preview what a push would release.
