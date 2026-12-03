@@ -1,3 +1,10 @@
+# [@d0nj/dsh-codemode-v0.5.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.4.0...@d0nj/dsh-codemode@0.5.0) (2026-12-03)
+
+
+### Features
+
+* **codemode:** surface images, caught failures, spill files and clean errors from programs ([e5cb936](https://github.com/d0nj/dsh-plugins/commit/e5cb936b41ef36cce390ed53470fcc8c04cb86b8))
+
 # [@d0nj/dsh-codemode-v0.4.0](https://github.com/d0nj/dsh-plugins/compare/@d0nj/dsh-codemode@0.3.0...@d0nj/dsh-codemode@0.4.0) (2026-12-02)
 
 

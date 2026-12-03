@@ -1,6 +1,6 @@
 {
   "name": "@d0nj/dsh-codemode",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Runs tool calls as one TypeScript program: inlines tool signatures and argument docs as the mode and the byte budget allow, keeps a searchable catalog for anything left out, and leaves the interaction tools directly callable.",
   "license": "MIT",
   "repository": {
