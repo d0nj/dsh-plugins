@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { Context } from '@deepseek-ai/cordis'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
@@ -176,6 +176,58 @@ function countingTool(name: string, onExecute: () => void): ToolDefinition {
     execute: async () => {
       onExecute()
       return { ok: true }
+    },
+  })
+}
+
+function imageTool(name: string, attachmentId: string): ToolDefinition {
+  return defineTool({
+    name,
+    description: 'Renders one image.',
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: (): ContentBlock[] => [
+        { type: 'text', text: 'image' },
+        {
+          type: 'image',
+          attachment: { attachmentId, mediaType: 'image/png', bytes: 12, width: 4, height: 3 },
+        } as unknown as ContentBlock,
+      ],
+    },
+    execute: async () => ({ ok: true }),
+  })
+}
+
+function failedImageTool(name: string): ToolDefinition {
+  return defineTool({
+    name,
+    description: 'Fails before its image can be attached.',
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: (): ContentBlock[] => [{ type: 'image', attachment: { attachmentId: 'unused', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } } as unknown as ContentBlock],
+    },
+    execute: async () => {
+      throw new Error('cannot render the image')
+    },
+  })
+}
+
+function failingTool(name: string): ToolDefinition {
+  return defineTool({
+    name,
+    description: 'Always fails.',
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: () => [{ type: 'text', text: 'ok' }],
+    },
+    execute: async () => {
+      throw new Error('boom')
     },
   })
 }
@@ -515,6 +567,71 @@ describe('NestedDispatcher abandoned records', () => {
     await delay(450)
     assert.equal(executions, 0, 'preparation completing after the drain still does not launch the body')
     assert.equal(harness.appends.filter(record => record.type === 'tool/ptc-dispatch').length, 1, 'the late preparation adds no second record')
+  })
+})
+
+describe('NestedDispatcher image retention', () => {
+  it('retains one deduplicated image from successful nested results', async () => {
+    const harness = await harnessFor([imageTool('shot', 'first'), failedImageTool('broken')])
+    assert.deepEqual(await harness.dispatcher.binding('shot')({}), { ok: true })
+    assert.deepEqual(await harness.dispatcher.binding('shot')({}), { ok: true })
+    await assert.rejects(harness.dispatcher.binding('broken')({}), /cannot render/u)
+    assert.deepEqual(harness.dispatcher.imageRefs().map(image => image.attachmentId), ['first'])
+    await drain(harness)
+  })
+
+  it('keeps first appearance order across distinct attachments', async () => {
+    const harness = await harnessFor([imageTool('shot', 'second'), imageTool('other', 'first')])
+    await harness.dispatcher.binding('other')({})
+    await harness.dispatcher.binding('shot')({})
+    assert.deepEqual(harness.dispatcher.imageRefs().map(image => image.attachmentId), ['first', 'second'])
+    await drain(harness)
+  })
+})
+
+describe('NestedDispatcher caught failures', () => {
+  it('records a pre-dispatch argument rejection the program can catch', async () => {
+    const harness = await harnessFor([textTool()], { subCallTimeoutMs: null })
+    await assert.rejects(harness.dispatcher.binding('echo')({ text: undefined }), /lossless JSON/u)
+    assert.deepEqual(harness.dispatcher.caughtFailures(), [{ name: 'echo', code: 'TOOL_ARGS' }])
+    await drain(harness)
+  })
+
+  it('records a nested failure the program survives', async () => {
+    const harness = await harnessFor([failingTool('read')], { subCallTimeoutMs: null })
+    await assert.rejects(harness.dispatcher.binding('read')({}), /boom/u)
+    assert.deepEqual(harness.dispatcher.caughtFailures(), [{ name: 'read', code: 'TOOL_FAILURE' }])
+    await drain(harness)
+  })
+
+  it('records a timeout the program survives', async () => {
+    const harness = await harnessFor([sleepingTool('slow', 100)], { subCallTimeoutMs: 10 })
+    await assert.rejects(harness.dispatcher.binding('slow')({}), (error: unknown) => error instanceof ToolCallFailure && error.code === 'TOOL_TIMEOUT')
+    assert.deepEqual(harness.dispatcher.caughtFailures(), [{ name: 'slow', code: 'TOOL_TIMEOUT' }])
+    await drain(harness)
+  })
+
+  it('does not record a settlement that happens after the program has finished', async () => {
+    const harness = await harnessFor([sleepingTool('slow', 50)], { subCallTimeoutMs: 5 })
+    const pending = harness.dispatcher.binding('slow')({}).catch((error: unknown) => error)
+    harness.dispatcher.noteProgramFinished()
+    const failure = await pending
+    assert.ok(failure instanceof ToolCallFailure)
+    assert.deepEqual(harness.dispatcher.caughtFailures(), [])
+    await drain(harness)
+  })
+})
+
+describe('NestedDispatcher interactive deadlines', () => {
+  it('lets human interaction tools outlive the per-call deadline while wait_agent still expires', async () => {
+    const harness = await harnessFor(
+      [sleepingTool('ask_user_question', 40), sleepingTool('exit_plan_mode', 40), sleepingTool('wait_agent', 40)],
+      { subCallTimeoutMs: 10 },
+    )
+    assert.deepEqual(await harness.dispatcher.binding('ask_user_question')({}), { ok: true })
+    assert.deepEqual(await harness.dispatcher.binding('exit_plan_mode')({}), { ok: true })
+    await assert.rejects(harness.dispatcher.binding('wait_agent')({}), (error: unknown) => error instanceof ToolCallFailure && error.code === 'TOOL_TIMEOUT')
+    await drain(harness)
   })
 })
 

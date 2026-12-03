@@ -59,10 +59,10 @@ The cost is the catalog itself: a bound tool inlined with its argument docs cost
 | `direct` | `["ask_user_question", "skill", "subagent", "subagent_fork"]` | tools that stay directly callable; programs can also call them |
 | `exclude` | `[]` | tools programs may not call |
 | `maxInlineBytes` | `24000` | UTF-8 byte budget shared by detail blocks and index lines; a tool that cannot fit even as an index line is omitted and counted in the prompt |
-| `maxResultChars` | `50000` | rendered result budget |
+| `maxResultChars` | `50000` | per-block character budget for the rendered result and the joined logs; truncated text names a temp file holding the complete text |
 | `maxProgramChars` | `65536` | program size limit, checked before the runtime starts |
 | `timeoutMs` | `120000` | program timeout forwarded to the runtime |
-| `subCallTimeoutMs` | `60000` | positive integer per-call deadline for one nested tool call, never longer than `timeoutMs`; `0` disables the per-call deadline |
+| `subCallTimeoutMs` | `60000` | positive integer per-call deadline for one nested tool call, never longer than `timeoutMs`; `0` disables the per-call deadline; `ask_user_question` and `exit_plan_mode` are exempt because they block on a human, so the program budget is their only bound |
 | `maxSubCallsPerMinute` | `1024` | nested call attempts per minute of resolved timeout |
 | `maxParallelSubCalls` | `10` | overlapping nested calls per program |
 | `allowAmbientAccess` | `false` | skips the static gate that refuses module imports, the `process` global and direct network calls; a direct filesystem write then bypasses approval, the dispatch record and the diff, so this is unsafe |
@@ -103,6 +103,8 @@ A failed nested call rejects with `ToolCallError`: `toolName` names the tool, an
 A timeout or a denial says nothing about whether the tool exists.
 Arguments and results must be lossless JSON.
 
+A successful run still names every nested failure it caught: one line lists the tool names and codes, caps at five, and summarises the rest, so a skipped step cannot disappear because the program handled it.
+
 One refusal happens before the runtime starts: a program that references `import(`, `require(`, the `process` global, `eval(`, `new Function`, `child_process` or a bare `fetch(` fails with `[AMBIENT_ACCESS]`, naming the construct and its line so the fix takes one retry. Use the bound `tools` instead; `allowAmbientAccess` skips the check.
 
 ## Limits
@@ -111,5 +113,7 @@ A program cannot import modules, reach the filesystem, the network or the proces
 
 - `per-call` runtime mode gives the program a real Node process inside the OS sandbox: codemode is not itself a confinement boundary, so the session sandbox mode is what limits file and process access.
 - Delegation (`subagent`, `subagent_fork`) stays directly callable and is also reachable from inside a program: a program can await one, or fan several out under `Promise.all` within `maxParallelSubCalls`.
-- Image results from nested tools are not attached in this version.
+- Image results from successful nested tools are attached as real image content parts, up to eight, deduplicated by attachment id in first-appearance order, with a one-line count past the cap. Surfacing is content-only: a program that returns or logs an object shaped like an attachment reference adds no image, so the model never receives a reference the attachment store cannot resolve. Bytes are never inlined into the text.
+- When the rendered result or the joined logs are truncated, the complete text is written to a private temp file outside the workspace and named by a `Full output: <path>` line.
+- Failure text has runtime stack frames and installer paths removed, including bare frames and paths whose directory names contain spaces; the tool's own message and the user's own paths survive unchanged.
 - Presentation is the generic execute card; the nested tree comes from the dispatch events.

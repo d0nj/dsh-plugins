@@ -10,6 +10,8 @@ import { NestedDispatcher, resolveSubCallDeadline } from './dispatch.js'
 import { AttemptBudget } from './limits.js'
 import { readSandboxPolicy, readWorkingDirectory } from './ptc.js'
 import type { PtcBindingFunction, PtcBindingNamespace, PtcJsonValue, PtcRunFailure, PtcRunRequest, PtcRunResult, PtcRunSandbox, PtcRuntimePort } from './ptc.js'
+import { capImages, redactRuntimeFrames, renderJsonValue, spillTruncatedText } from './results.js'
+import type { RunCodeFailure, RunCodeImage } from './results.js'
 
 export interface ProgramDeps {
   readonly ctx: Context
@@ -30,6 +32,11 @@ export interface RunCodeOutput {
   readonly logs: string[]
   readonly result?: PtcJsonValue
   readonly sandbox?: PtcRunSandbox
+  readonly images?: RunCodeImage[]
+  readonly imagesWithheld?: number
+  readonly failures?: RunCodeFailure[]
+  readonly logSpill?: string
+  readonly resultSpill?: string
 }
 
 export async function runProgram(deps: ProgramDeps, args: RunCodeArgs, exec: ToolRunContext): Promise<RunCodeOutput> {
@@ -79,10 +86,23 @@ export async function runProgram(deps: ProgramDeps, args: RunCodeArgs, exec: Too
   let result: PtcRunResult
   try {
     result = await deps.runtime.run({ ...spec, bindings })
+    dispatcher.noteProgramFinished()
   } finally {
     await dispatcher.drain()
   }
-  return shapeOutput(result, dispatcher.stalledCalls(), dispatcher.abandonedCalls(), deps.config.maxResultChars)
+  return await shapeOutput(result, {
+    stalls: dispatcher.stalledCalls(),
+    abandoned: dispatcher.abandonedCalls(),
+    images: dispatcher.imageRefs(),
+    failures: dispatcher.caughtFailures(),
+  }, deps.config.maxResultChars)
+}
+
+interface NestedOutcome {
+  readonly stalls: readonly string[]
+  readonly abandoned: readonly string[]
+  readonly images: readonly RunCodeImage[]
+  readonly failures: readonly RunCodeFailure[]
 }
 
 function catalogBindings(entries: readonly CatalogEntry[]): Record<string, PtcBindingFunction> {
@@ -127,20 +147,33 @@ function resolveSandboxPolicy(ctx: Context, exec: ToolRunContext) {
   }
 }
 
-function shapeOutput(result: PtcRunResult, stalls: readonly string[], abandoned: readonly string[], maxResultChars: number): RunCodeOutput {
+async function shapeOutput(result: PtcRunResult, nested: NestedOutcome, maxResultChars: number): Promise<RunCodeOutput> {
   if (result.error !== undefined) {
+    const logs = result.logs.map(redactRuntimeFrames)
+    const logSpill = await spillTruncatedText(logs.join('\n'), maxResultChars, 'logs')
     throw new Error(formatProgramFailure({
       failure: result.error,
-      logs: result.logs,
-      stalls,
-      abandoned,
+      logs,
+      stalls: nested.stalls,
+      abandoned: nested.abandoned,
       ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
+      ...(logSpill === undefined ? {} : { logSpill }),
     }, maxResultChars))
   }
+  const logs = result.logs.map(redactRuntimeFrames)
+  const images = capImages(nested.images)
+  const resultText = result.value === undefined ? undefined : redactRuntimeFrames(renderJsonValue(result.value))
+  const logSpill = await spillTruncatedText(logs.join('\n'), maxResultChars, 'logs')
+  const resultSpill = resultText === undefined ? undefined : await spillTruncatedText(resultText, maxResultChars, 'result')
   return {
-    logs: result.logs,
+    logs,
     ...(result.value === undefined ? {} : { result: result.value }),
     ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
+    ...(images.images.length === 0 ? {} : { images: images.images }),
+    ...(images.withheld === 0 ? {} : { imagesWithheld: images.withheld }),
+    ...(nested.failures.length === 0 ? {} : { failures: [...nested.failures] }),
+    ...(logSpill === undefined ? {} : { logSpill }),
+    ...(resultSpill === undefined ? {} : { resultSpill }),
   }
 }
 
@@ -150,13 +183,17 @@ export interface ProgramFailureReport {
   readonly stalls: readonly string[]
   readonly abandoned: readonly string[]
   readonly sandbox?: PtcRunSandbox
+  readonly logSpill?: string
 }
 
 export function formatProgramFailure(report: ProgramFailureReport, maxResultChars: number): string {
-  const parts = [`code run failed (${report.failure.kind}): ${report.failure.message}`]
+  const parts = [`code run failed (${report.failure.kind}): ${redactRuntimeFrames(report.failure.message)}`]
   if (report.stalls.length > 0) parts.push(`Nested calls stalled: ${report.stalls.join(', ')}.`)
   if (report.abandoned.length > 0) parts.push(`Nested calls still running when the program ended: ${report.abandoned.join(', ')}.`)
-  if (report.logs.length > 0) parts.push(`Captured output:\n${elideLogs(report.logs, maxResultChars)}`)
+  if (report.logs.length > 0) {
+    const output = elideLogs(report.logs.map(redactRuntimeFrames), maxResultChars)
+    parts.push(`Captured output:\n${output}${report.logSpill === undefined ? '' : `\nFull output: ${report.logSpill}`}`)
+  }
   if (report.sandbox !== undefined) parts.push(`File sandbox: ${describeSandbox(report.sandbox)}.`)
   return parts.join('\n')
 }

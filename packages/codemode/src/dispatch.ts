@@ -7,8 +7,13 @@ import type { ScheduledToolDispatch, ToolExecutionPipeline } from '@deepseek-ai/
 
 import type { AttemptBudget } from './limits.js'
 import type { PtcBindingFunction, PtcJsonValue } from './ptc.js'
+import { imagesFromContent } from './results.js'
+import type { RunCodeFailure, RunCodeImage } from './results.js'
 
 export const DEFAULT_SUB_CALL_TIMEOUT_MS = 60_000
+
+/** These block on a human, so a per-call deadline would cancel the interaction; the program budget still bounds them. */
+export const HUMAN_INTERACTION_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'exit_plan_mode'])
 
 export const TOOL_FAILURE_CODES = ['UNKNOWN_TOOL', 'TOOL_ARGS', 'APPROVAL_REJECTED', 'TOOL_TIMEOUT', 'TOOL_FAILURE'] as const
 
@@ -147,6 +152,9 @@ export class NestedDispatcher {
   readonly #inFlight = new Set<Promise<void>>()
   readonly #pendingWrites = new Set<Promise<void>>()
   readonly #stalls: string[] = []
+  readonly #images: RunCodeImage[] = []
+  readonly #imageIds = new Set<string>()
+  readonly #failures: RunCodeFailure[] = []
   readonly #abandoned = new Set<string>()
   readonly #programDeadlineAt: number | undefined
   readonly #grace: Promise<void>
@@ -161,6 +169,7 @@ export class NestedDispatcher {
   #resolveWake: (() => void) | undefined
   #closed = false
   #detached = false
+  #programFinished = false
   #windowTimer: ReturnType<typeof setTimeout> | undefined
   #graceTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -191,6 +200,7 @@ export class NestedDispatcher {
         dispatched = toJsonValue(rawArguments === undefined ? {} : rawArguments)
         durable = toJsonValue(dispatched)
       } catch (error) {
+        this.#noteFailureName(name, 'TOOL_ARGS')
         throw namedFailure('TOOL_ARGS', name, messageOf(error))
       }
       const call: ScheduledCall = {
@@ -224,6 +234,18 @@ export class NestedDispatcher {
 
   abandonedCalls(): readonly string[] {
     return [...this.#abandoned]
+  }
+
+  imageRefs(): readonly RunCodeImage[] {
+    return [...this.#images]
+  }
+
+  caughtFailures(): readonly RunCodeFailure[] {
+    return [...this.#failures]
+  }
+
+  noteProgramFinished(): void {
+    this.#programFinished = true
   }
 
   async drain(): Promise<void> {
@@ -408,7 +430,7 @@ export class NestedDispatcher {
 
   #armDeadline(call: ScheduledCall): ToolExecutionInput {
     const timeoutMs = this.#deps.subCallTimeoutMs
-    if (timeoutMs === null) return call.input
+    if (timeoutMs === null || HUMAN_INTERACTION_TOOLS.has(call.name)) return call.input
     const deadline = AbortSignal.timeout(timeoutMs)
     call.deadline = deadline
     call.timeoutMs = timeoutMs
@@ -451,18 +473,41 @@ export class NestedDispatcher {
     }
     const result = call.result
     if (call.failure !== undefined || result === undefined) {
-      call.deferred.reject(failureFromSettlement(call))
+      const failure = failureFromSettlement(call)
+      this.#noteFailure(call, failure.code)
+      call.deferred.reject(failure)
       return
     }
     if (result.isError) {
-      call.deferred.reject(failureFromToolResult(call.name, result.error))
+      const failure = failureFromToolResult(call.name, result.error)
+      this.#noteFailure(call, failure.code)
+      call.deferred.reject(failure)
       return
     }
+    this.#collectImages(result.content)
     call.deferred.resolve(result.value)
+  }
+
+  #noteFailure(call: ScheduledCall, code: ToolFailureCode): void {
+    this.#noteFailureName(call.name, code)
+  }
+
+  #noteFailureName(name: string, code: ToolFailureCode): void {
+    if (this.#programFinished) return
+    this.#failures.push({ name, code })
+  }
+
+  #collectImages(content: ContentBlock[]): void {
+    for (const image of imagesFromContent(content)) {
+      if (this.#imageIds.has(image.attachmentId)) continue
+      this.#imageIds.add(image.attachmentId)
+      this.#images.push(image)
+    }
   }
 
   #failWithTimeout(call: ScheduledCall, timeoutMs: number): void {
     const failure = timeoutFailure(call.name, timeoutMs)
+    this.#noteFailure(call, failure.code)
     this.#stalls.push(stallDescription(call.name, timeoutMs))
     this.#recordOutcome(call, {
       isError: true,

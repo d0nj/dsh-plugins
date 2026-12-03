@@ -6,6 +6,7 @@ import { truncateMiddle } from './limits.js'
 import { describeSandbox, elideLogs, runProgram } from './program.js'
 import type { ProgramDeps, RunCodeOutput } from './program.js'
 import type { PtcRuntimePort } from './ptc.js'
+import { formatCaughtFailures, formatWithheldImages, imageBlocks, redactRuntimeFrames, renderJsonValue } from './results.js'
 
 const RUN_CODE_PREAMBLE = [
   'Run one TypeScript program that composes the tools of this agent.',
@@ -49,6 +50,28 @@ function programForm(runtime: PtcRuntimePort): string {
   }
 }
 
+const IMAGE_VALUE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    attachmentId: { type: 'string', required: true },
+    mediaType: { type: 'string', required: true },
+    bytes: { type: 'integer', required: true },
+    width: { type: 'integer', required: true },
+    height: { type: 'integer', required: true },
+    name: { type: 'string' },
+  },
+} as const
+
+const CAUGHT_FAILURE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    name: { type: 'string', required: true },
+    code: { type: 'string', required: true },
+  },
+} as const
+
 export function createRunCodeTransport(deps: TransportDeps): ToolDefinition {
   return defineTool({
     name: RUN_CODE_NAME,
@@ -75,6 +98,11 @@ export function createRunCodeTransport(deps: TransportDeps): ToolDefinition {
               enforcement: { type: 'string' },
             },
           },
+          images: { type: 'array', items: IMAGE_VALUE_SCHEMA },
+          imagesWithheld: { type: 'integer' },
+          failures: { type: 'array', items: CAUGHT_FAILURE_SCHEMA },
+          logSpill: { type: 'string' },
+          resultSpill: { type: 'string' },
         },
       },
       render: (_args, value) => renderOutput(value, deps.maxResultChars),
@@ -92,14 +120,24 @@ export function createRunCodeTransport(deps: TransportDeps): ToolDefinition {
 
 function renderOutput(value: RunCodeOutput, maxResultChars: number): ContentBlock[] {
   const blocks: ContentBlock[] = []
-  if (value.logs.length > 0) blocks.push({ type: 'text', text: elideLogs(value.logs, maxResultChars) })
-  if (value.result !== undefined) blocks.push({ type: 'text', text: truncateMiddle(renderJson(value.result), maxResultChars) })
+  const logs = value.logs.map(redactRuntimeFrames)
+  if (logs.length > 0) blocks.push({ type: 'text', text: withSpill(elideLogs(logs, maxResultChars), value.logSpill) })
+  if (value.result !== undefined) {
+    const text = truncateMiddle(redactRuntimeFrames(renderJsonValue(value.result)), maxResultChars)
+    blocks.push({ type: 'text', text: withSpill(text, value.resultSpill) })
+  }
+  if (value.failures !== undefined && value.failures.length > 0) {
+    blocks.push({ type: 'text', text: formatCaughtFailures(value.failures) })
+  }
+  if (value.images !== undefined && value.images.length > 0) blocks.push(...imageBlocks(value.images))
+  if (value.imagesWithheld !== undefined && value.imagesWithheld > 0) {
+    blocks.push({ type: 'text', text: formatWithheldImages(value.imagesWithheld) })
+  }
   if (blocks.length === 0) blocks.push({ type: 'text', text: '(the program produced no output)' })
   if (value.sandbox !== undefined) blocks.push({ type: 'text', text: `File sandbox: ${describeSandbox(value.sandbox)}.` })
   return blocks
 }
 
-function renderJson(value: unknown): string {
-  if (typeof value === 'string') return value
-  return JSON.stringify(value, null, 2) ?? String(value)
+function withSpill(text: string, spill: string | undefined): string {
+  return spill === undefined ? text : `${text}\nFull output: ${spill}`
 }

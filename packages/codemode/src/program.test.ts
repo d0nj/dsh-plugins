@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFile, unlink } from 'node:fs/promises'
 import { describe, it } from 'node:test'
 
 import { Context } from '@deepseek-ai/cordis'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
@@ -22,6 +23,7 @@ class FakeRuntime implements PtcRuntimePort {
   readonly language = 'typescript'
   readonly isolation = 'fake'
   program: Program = async () => undefined
+  logs: string[] = []
   resolved = 0
   runs = 0
 
@@ -35,7 +37,7 @@ class FakeRuntime implements PtcRuntimePort {
     const tools = spec.bindings.find(entry => entry.global === 'tools')?.functions ?? {}
     try {
       const value = await Promise.race([this.program({ tools }), abortOutcome(spec.signal)])
-      return value === undefined ? { logs: [] } : { logs: [], value: value as never }
+      return value === undefined ? { logs: this.logs } : { logs: this.logs, value: value as never }
     } catch (error) {
       return { logs: [], error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
     }
@@ -79,7 +81,16 @@ async function mount(options: MountOptions): Promise<ProgramDeps> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
-  for (const tool of [slowTool('slow', 120), slowTool('glacial', 1_200, true), stuckTool(), quickTool()]) ctx.tools.register(tool)
+  for (const tool of [
+    slowTool('slow', 120),
+    slowTool('glacial', 1_200, true),
+    stuckTool(),
+    quickTool(),
+    imageTool('shot', 'sha256:shot'),
+    imageTool('photo', 'sha256:photo'),
+    galleryTool(10),
+    failingTool('fail'),
+  ]) ctx.tools.register(tool)
   return {
     ctx,
     config: programConfig(resolveSettings(Config(options.config ?? {}), { warn: () => {} })),
@@ -132,6 +143,96 @@ function quickTool(): ToolDefinition {
       render: (_args, value) => [{ type: 'text', text: value.text }],
     },
     execute: async args => ({ text: args.text }),
+  })
+}
+
+function imageTool(name: string, attachmentId: string): ToolDefinition {
+  return defineTool({
+    name,
+    description: `Returns image ${attachmentId}.`,
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          image: {
+            type: 'object',
+            additionalProperties: false,
+            required: true,
+            properties: {
+              attachmentId: { type: 'string', required: true },
+              mediaType: { type: 'string', required: true },
+              bytes: { type: 'integer', required: true },
+              width: { type: 'integer', required: true },
+              height: { type: 'integer', required: true },
+            },
+          },
+        },
+      },
+      render: (_args, value): ContentBlock[] => [
+        { type: 'text', text: 'image' },
+        {
+          type: 'image',
+          attachment: {
+            attachmentId: value.image.attachmentId,
+            mediaType: 'image/png',
+            bytes: value.image.bytes,
+            width: value.image.width,
+            height: value.image.height,
+          },
+        } as unknown as ContentBlock,
+      ],
+    },
+    execute: async () => ({
+      image: {
+        attachmentId,
+        mediaType: 'image/png',
+        bytes: 12,
+        width: 4,
+        height: 3,
+      },
+    }),
+  })
+}
+
+function galleryTool(count: number): ToolDefinition {
+  return defineTool({
+    name: 'gallery',
+    description: `Returns ${count} images.`,
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: (): ContentBlock[] => Array.from({ length: count }, (_, index) => ({
+        type: 'image',
+        attachment: {
+          attachmentId: `sha256:gallery-${index}`,
+          mediaType: 'image/png',
+          bytes: 1,
+          width: 1,
+          height: 1,
+        },
+      } as unknown as ContentBlock)),
+    },
+    execute: async () => ({ ok: true }),
+  })
+}
+
+function failingTool(name: string): ToolDefinition {
+  return defineTool({
+    name,
+    description: 'Always fails.',
+    parameters: {},
+    isConcurrencySafe: () => true,
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+      render: () => [{ type: 'text', text: 'ok' }],
+    },
+    execute: async () => {
+      throw new Error('boom')
+    },
   })
 }
 
@@ -232,6 +333,18 @@ describe('formatProgramFailure', () => {
     assert.equal(text, 'code run failed (exception): boom\nNested calls still running when the program ended: stuck, glacial.')
   })
 
+  it('names the spill file after bounded captured output', () => {
+    const logs = Array.from({ length: 100 }, (_, index) => `line ${index} ${'q'.repeat(50)}`)
+    const text = formatProgramFailure({
+      failure: { kind: 'exception', message: 'boom' },
+      logs,
+      stalls: [],
+      abandoned: [],
+      logSpill: '/tmp/full-logs.txt',
+    }, 200)
+    assert.match(text, /Captured output:\n[\s\S]*log lines omitted[\s\S]*\nFull output: \/tmp\/full-logs\.txt$/u)
+  })
+
   it('omits the stall line when nothing stalled', () => {
     const text = formatProgramFailure({ failure: { kind: 'exception', message: 'boom' }, logs: [], stalls: [], abandoned: [] }, 500)
     assert.equal(text, 'code run failed (exception): boom')
@@ -304,6 +417,149 @@ describe('runProgram', () => {
     }
     const output = await holdLoopOpen(runProgram(deps, { code: 'return tools.quick({ text: "one" })', description: 'quick' }, parent()))
     assert.deepEqual(output.result, { text: 'one' })
+  })
+
+  it('surfaces the image of a successful nested call', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const shot = scope.tools.shot
+      assert.ok(shot)
+      await shot({})
+      return 'done'
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'await tools.shot({}); return "done"', description: 'image' }, parent()))
+    assert.deepEqual(output.images, [{ attachmentId: 'sha256:shot', mediaType: 'image/png', bytes: 12, width: 4, height: 3 }])
+  })
+
+  it('does not fabricate an image from a returned attachment reference', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async () => ({ image: { attachmentId: 'sha256:returned', mediaType: 'image/png', bytes: 9, width: 2, height: 2 } })
+    const output = await holdLoopOpen(runProgram(deps, { code: 'return value', description: 'returned reference' }, parent()))
+    assert.equal(output.images, undefined)
+    assert.equal(output.imagesWithheld, undefined)
+  })
+
+  it('does not fabricate an image from a logged attachment reference', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).logs = ["{ attachmentId: 'sha256:logged', mediaType: 'image/png', bytes: 5, width: 1, height: 1 }"]
+    ;(deps.runtime as FakeRuntime).program = async () => 'done'
+    const output = await holdLoopOpen(runProgram(deps, { code: 'console.log(value)', description: 'logged reference' }, parent()))
+    assert.equal(output.images, undefined)
+  })
+
+  it('surfaces a nested image once even when the program returns its reference twice', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const photo = scope.tools.photo
+      assert.ok(photo)
+      await photo({})
+      return await photo({})
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'await tools.photo({}); return await tools.photo({})', description: 'dedupe' }, parent()))
+    assert.equal(output.images?.length, 1)
+    assert.equal(output.images?.[0]?.attachmentId, 'sha256:photo')
+  })
+
+  it('caps the images a nested call returns and names how many were withheld', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const gallery = scope.tools.gallery
+      assert.ok(gallery)
+      await gallery({})
+      return 'done'
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'await tools.gallery({}); return "done"', description: 'cap' }, parent()))
+    assert.equal(output.images?.length, 8)
+    assert.equal(output.images?.[0]?.attachmentId, 'sha256:gallery-0')
+    assert.equal(output.imagesWithheld, 2)
+  })
+
+  it('reports nested failures the program caught on the success path', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const fail = scope.tools.fail
+      assert.ok(fail)
+      try {
+        await fail({})
+      } catch {}
+      return 'survived'
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'try { await tools.fail({}) } catch {} return "survived"', description: 'caught' }, parent()))
+    assert.deepEqual(output.failures, [{ name: 'fail', code: 'TOOL_FAILURE' }])
+  })
+
+  it('reports a caught timeout on the success path', async () => {
+    const deps = await mount({ subCallTimeoutMs: 10 })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const slow = scope.tools.slow
+      assert.ok(slow)
+      try {
+        await slow({})
+      } catch {}
+      return 'survived'
+    }
+    const output = await holdLoopOpen(runProgram(deps, { code: 'try { await tools.slow({}) } catch {} return "survived"', description: 'caught timeout' }, parent()))
+    assert.deepEqual(output.failures, [{ name: 'slow', code: 'TOOL_TIMEOUT' }])
+  })
+
+  it('does not add the caught-failure line when the program itself fails', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    ;(deps.runtime as FakeRuntime).program = async scope => {
+      const fail = scope.tools.fail
+      assert.ok(fail)
+      await fail({})
+      return 'unreachable'
+    }
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'await tools.fail({})', description: 'failure' }, parent()), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /code run failed \(exception\)/u)
+      assert.doesNotMatch(error.message, /Caught nested/u)
+      return true
+    }))
+  })
+
+  it('spills a truncated result to a file that holds the complete text', async () => {
+    const deps = await mount({ subCallTimeoutMs: null, config: { maxResultChars: 1_000 } })
+    const value = 'x'.repeat(200_000)
+    ;(deps.runtime as FakeRuntime).program = async () => value
+    const output = await holdLoopOpen(runProgram(deps, { code: 'return big', description: 'spill' }, parent()))
+    assert.ok(output.resultSpill !== undefined)
+    try {
+      assert.equal(await readFile(output.resultSpill, 'utf8'), value)
+      assert.ok(!output.resultSpill.startsWith(process.cwd()), 'the spill file is outside the workspace')
+    } finally {
+      await unlink(output.resultSpill).catch(() => {})
+    }
+  })
+
+  it('spills truncated logs and leaves a fitting result alone', async () => {
+    const deps = await mount({ subCallTimeoutMs: null, config: { maxResultChars: 1_000 } })
+    const logs = ['y'.repeat(20_000)]
+    ;(deps.runtime as FakeRuntime).logs = logs
+    ;(deps.runtime as FakeRuntime).program = async () => 'small'
+    const output = await holdLoopOpen(runProgram(deps, { code: 'return "small"', description: 'log spill' }, parent()))
+    assert.equal(output.resultSpill, undefined)
+    assert.ok(output.logSpill !== undefined)
+    try {
+      assert.equal(await readFile(output.logSpill, 'utf8'), logs.join('\n'))
+    } finally {
+      await unlink(output.logSpill).catch(() => {})
+    }
+  })
+
+  it('redacts runtime frames from a failing program while keeping the tool message', async () => {
+    const deps = await mount({ subCallTimeoutMs: null })
+    const frame = 'at bindingFailure (file:///C:/Users/testuser/AppData/Local/Programs/DeepSeek%20Harness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:1074:22)'
+    ;(deps.runtime as FakeRuntime).program = async () => {
+      throw new Error(`[TOOL_FAILURE] read: cannot read "src/x.ts": not found\n    ${frame}`)
+    }
+    await holdLoopOpen(assert.rejects(runProgram(deps, { code: 'throw new Error("boom")', description: 'redact' }, parent()), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /cannot read "src\/x\.ts": not found/u)
+      assert.doesNotMatch(error.message, /app\.asar/u)
+      assert.doesNotMatch(error.message, /file:\/\//u)
+      return true
+    }))
   })
 })
 
